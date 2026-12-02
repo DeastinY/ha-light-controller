@@ -120,7 +120,30 @@ class Controller:
         self._unsubs.append(self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._on_call_service))
         await self.journal.async_start()
         self._seed()
+        await self._seed_away_from_history()
         self._tick()
+
+    async def _seed_away_from_history(self) -> None:
+        """A restart resets the person's last_changed; the recorder knows when they really left."""
+        eid = self.inputs.get("person")
+        if not eid or self.state.away_since is None or "recorder" not in self.hass.config.components:
+            return
+        try:
+            from homeassistant.components.recorder import get_instance, history
+
+            states = (await get_instance(self.hass).async_add_executor_job(
+                history.get_last_state_changes, self.hass, 20, eid)).get(eid, [])
+        except Exception:  # history is a nice-to-have
+            _LOGGER.debug("no history for %s", eid, exc_info=True)
+            return
+        left = None
+        for st in sorted(states, key=lambda x: x.last_changed):
+            if st.state == "home":
+                left = None
+            elif st.state not in ("unavailable", "unknown") and left is None:
+                left = st.last_changed
+        if left is not None:
+            self.state.away_since = min(self.state.away_since, dt_util.as_local(left))
 
     def _seed(self) -> None:
         """After a restart, take 'away since' and 'desk empty since' from the entities instead of starting at zero."""

@@ -1,6 +1,7 @@
 {
   "domain": "light_controller",
   "name": "Light Controller",
+  "after_dependencies": ["recorder"],
   "codeowners": ["@DeastinY"],
   "config_flow": true,
   "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
@@ -9,5 +10,5 @@
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/DeastinY/ha-light-controller/issues",
   "requirements": [],
-  "version": "0.4.2"
+  "version": "0.4.3"
 }
