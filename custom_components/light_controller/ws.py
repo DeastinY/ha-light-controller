@@ -164,21 +164,25 @@ async def ws_learning(hass: HomeAssistant, connection: websocket_api.ActiveConne
     users = await _users(hass, {r.get("user") for r in people} | {e.get("user") for s in c.journal.suggestions for e in s.evidence})
     learned = _learned(c)
     sugg = []
+    kinds = {lc.entity_id: r.kind.value for r in c.rooms for lc in r.lights}
     for s in c.journal.suggestions:
         name = _name(hass, s.light)
         mode = MODE_INFO.get(s.mode, (s.mode, ""))[0]
+        # only offer a button when accepting really changes the configuration
+        actionable = bool(s.trigger) and kinds.get(s.light) in ("ambient", "passage") and apply(json.loads(json.dumps(c.config)), s)
+        other = {"bedroom": "the sunrise ramp", "desk": "the desk rules"}.get(kinds.get(s.light, ""), "another rule")
         if s.kind == "drop_trigger":
             title = f"{name} gets switched off by hand during {mode}"
-            question = (f"Stop switching {name} on when {TRIGGER_TEXT.get(s.trigger, s.trigger)}?" if s.trigger
-                        else "Nothing to change automatically; worth a look.")
+            question = (f"Stop switching {name} on when {TRIGGER_TEXT.get(s.trigger, s.trigger)}?" if actionable
+                        else f"{name} is driven by {other} here, which this cannot change with one click yet. Noted.")
         else:
             title = f"{name} gets switched on by hand during {mode}"
-            question = (f"Switch {name} on automatically when {TRIGGER_TEXT.get(s.trigger, s.trigger)}?" if s.trigger
-                        else f"There is no automatic 'on' for {mode}; noted as an observation.")
+            question = (f"Switch {name} on automatically when {TRIGGER_TEXT.get(s.trigger, s.trigger)}?" if actionable
+                        else f"There is no automatic 'on' for {name} during {mode}; noted as an observation.")
         sugg.append({
             "key": s.key, "kind": s.kind, "light": s.light, "name": name, "mode": s.mode, "mode_title": mode,
             "title": title, "question": question, "votes": s.votes, "against": s.against, "days": s.days,
-            "hours": s.hours, "confidence": round(s.confidence, 2), "actionable": bool(s.trigger),
+            "hours": s.hours, "confidence": round(s.confidence, 2), "actionable": actionable,
             "dismissed": s.key in learned["dismissed"],
             "evidence": [{**e, "who": {"scene": "a scene"}.get(e["kind"]) or users.get(e.get("user")) or "someone"}
                          for e in s.evidence],
