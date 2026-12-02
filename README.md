@@ -1,0 +1,110 @@
+> **Disclaimer:** this project is largely AI-generated with Claude Code, under human direction and tested against a real home.
+
+# Light Controller
+
+A Home Assistant integration that replaces a pile of light automations with one engine.
+
+The flat is always in exactly one **mode**: `away`, `wake`, `sleep`, `beamer`, `wind_down`, `evening`, `dull`
+or `day`. Each **room** turns the mode, a **day curve** (colour temperature and a brightness cap over the
+day) and its own presence input into a target per light. Only lights whose target differs from their
+current state get a command.
+
+- **Day curve:** warm at night, cool white by day, follows the sun down in the afternoon, and winds down
+  to 2000 K and 25 % by bedtime.
+- **Room kinds:**
+  - `ambient` lights come on with dull mornings, dusk, the first motion of the morning, or when you leave
+    your desk.
+  - `bedroom` runs a sunrise ramp.
+  - `passage` is a motion light that matches the brightness of the rest of the flat, with a nightlight
+    and a block in the small hours.
+  - `desk` follows desk presence, with a slow fade out and a ramp back up.
+- **People win.** When someone changes a light by hand, that room is left alone until the next mode
+  change. A scene is treated as a new starting look instead: the room stays automatic, but the controller
+  only dims and warms it.
+- **Shadow mode.** Every room has a *live* switch, off by default. While it is off, the controller shows
+  what it would do (room status sensor, `decisions` attribute) and switches nothing. Run it next to your
+  existing automations, compare, then switch rooms over one at a time.
+
+## Install
+
+HACS → three dots → *Custom repositories* → add this repository as an *Integration*, install, restart
+Home Assistant, then *Settings → Devices & services → Add integration → Light Controller*.
+
+## Configuration (v0.1: JSON)
+
+Paste one JSON document. Entities are examples.
+
+```json
+{
+  "rooms": [
+    {"room_id": "bedroom", "name": "Bedroom", "kind": "bedroom", "lights": [{"entity_id": "light.bedroom"}]},
+    {"room_id": "hall", "name": "Hall", "kind": "passage",
+     "motion_sensor": "binary_sensor.hall_motion", "lux_sensor": "sensor.hall_illuminance",
+     "lights": [{"entity_id": "light.hall"}]},
+    {"room_id": "living", "name": "Living room", "kind": "ambient", "lights": [
+      {"entity_id": "light.floor_lamp", "on_in": ["wake", "dull", "evening", "desk_away", "beamer_bedtime"]},
+      {"entity_id": "light.tree", "on_in": ["dull", "evening"], "beamer_off": true},
+      {"entity_id": "light.string_lights", "on_in": ["evening"], "follow_curve": false, "off_at": "23:30"}]},
+    {"room_id": "office", "name": "Desk", "kind": "desk",
+     "presence_sensor": "binary_sensor.desk_presence", "lux_sensor": "sensor.desk_illuminance",
+     "lights": [{"entity_id": "light.desk_bar", "follow_curve": false},
+                {"entity_id": "light.desk_plug", "follow_curve": false, "on_delay_s": 120}]}
+  ],
+  "inputs": {
+    "person": "person.me",
+    "focus": "binary_sensor.phone_focus",
+    "beamer": "media_player.projector",
+    "sun": "sun.sun",
+    "sunrise_helpers": {"mon": "input_datetime.sunrise_mon", "tue": "input_datetime.sunrise_tue",
+      "wed": "input_datetime.sunrise_wed", "thu": "input_datetime.sunrise_thu", "fri": "input_datetime.sunrise_fri",
+      "sat": "input_datetime.sunrise_sat", "sun": "input_datetime.sunrise_sun"}
+  },
+  "settings": {"away_delay_min": 15, "dull_lux": 300},
+  "curve": {"day_kelvin": 5000, "night_kelvin": 2000}
+}
+```
+
+### Per-light options
+
+| key | meaning |
+|---|---|
+| `on_in` | for `ambient` rooms: situations in which the light is switched on (`wake`, `dull`, `evening`, `desk_away`, `beamer_bedtime`) |
+| `follow_curve` | colour temperature follows the day curve (default `true`) |
+| `beamer_off` | switched off when the beamer starts |
+| `off_at` | switched off at this time every night |
+| `on_delay_s` | `desk` rooms: switched on this many seconds after sitting down |
+| `companions` | entities switched on together with the light (e.g. WLED segments) |
+
+`settings` and `curve` override any field of `Settings` and `CurveSettings` in
+[`engine/model.py`](custom_components/light_controller/engine/model.py) and
+[`engine/curve.py`](custom_components/light_controller/engine/curve.py).
+
+### Modes
+
+| mode | when | what happens |
+|---|---|---|
+| `away` | the person has been away for `away_delay_min` (unless someone else used a light) | everything off |
+| `wake` | from 30 min before the sunrise ramp until the Focus ends (at the latest 12:00) | bedroom ramp; first motion → `wake` lights |
+| `sleep` | Focus on | everything off; no motion or desk light after 21:00 |
+| `beamer` | the projector is `on` | `beamer_off` lights off, the rest only dimmed; never switches on (except `beamer_bedtime`) |
+| `wind_down` | 22:00 until the next morning | only dims to the curve's cap and warms |
+| `evening` | afternoon sun below 5° | `evening` lights on |
+| `dull` | daytime and the desk light sensor below `dull_lux` for 10 min | `dull` lights on |
+| `day` | otherwise | lights the controller switched on go off again |
+
+## Development
+
+The engine (`custom_components/light_controller/engine/`) is pure Python without Home Assistant imports.
+
+```sh
+uvx pytest tests                      # engine tests
+HA_URL=https://ha.example python tools/fetch_history.py local/rooms.json 14   # history into local/ (git-ignored)
+python tools/replay.py local/rooms.json local/history-*.json --events --day 2026-11-30
+```
+
+`local/site.json` holds `latitude`, `longitude` and `time_zone` (the recorder does not keep the sun elevation). `replay.py` runs recorded days through the engine as if it had replaced your automations. Changes people
+made come from the logbook. Changes made by automations are ignored.
+
+## License
+
+MIT

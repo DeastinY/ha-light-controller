@@ -1,0 +1,270 @@
+"""Glue between Home Assistant and the engine.
+
+Reads the configured entities, runs the engine on every relevant change and at the interval the
+engine asks for, publishes what it decided, and sends commands only for rooms that are switched live.
+Rooms that are not live run in shadow mode: their decisions are shown, nothing is switched.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import deque
+from dataclasses import fields
+from datetime import datetime, time, timedelta
+from typing import Any
+
+from homeassistant.const import ATTR_ENTITY_ID, EVENT_CALL_SERVICE
+from homeassistant.core import CALLBACK_TYPE, Context, Event, HomeAssistant, State, callback
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.util import dt as dt_util
+
+from .const import ECHO_WINDOW_S, SIGNAL_UPDATE
+from .engine.config import rooms_from_list, sensor_entities
+from .engine.curve import CurveSettings
+from .engine.engine import step
+from .engine.model import Command, EngineState, Inputs, LightState, Result, RoomConfig, Settings
+
+_LOGGER = logging.getLogger(__name__)
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+def _settings_from(cls, d: dict[str, Any]):
+    """Build a frozen settings dataclass from a dict of overrides (times as 'HH:MM')."""
+    kw = {}
+    for f in fields(cls):
+        if f.name not in d:
+            continue
+        v = d[f.name]
+        default = getattr(cls(), f.name)
+        if isinstance(default, time) and isinstance(v, str):
+            h, m, *_ = (int(x) for x in v.split(":"))
+            v = time(h, m)
+        elif isinstance(default, frozenset):
+            v = frozenset(v)
+        kw[f.name] = v
+    return cls(**kw)
+
+
+def light_state(st: State | None) -> LightState:
+    if st is None or st.state in ("unavailable", "unknown"):
+        return LightState(available=False)
+    a = st.attributes
+    modes = list(a.get("supported_color_modes") or ["onoff"])
+    b = a.get("brightness")
+    return LightState(
+        available=True,
+        on=st.state == "on",
+        brightness=round(b / 2.55) if b is not None else None,
+        kelvin=a.get("color_temp_kelvin"),
+        dimmable=modes != ["onoff"],
+        color_temp="color_temp" in modes,
+        min_kelvin=a.get("min_color_temp_kelvin") or 2000,
+        max_kelvin=a.get("max_color_temp_kelvin") or 6500,
+    )
+
+
+class Controller:
+    def __init__(self, hass: HomeAssistant, options: dict[str, Any]) -> None:
+        self.hass = hass
+        self.rooms: tuple[RoomConfig, ...] = rooms_from_list(options["rooms"])
+        self.inputs: dict[str, Any] = options["inputs"]
+        self.settings = _settings_from(Settings, options.get("settings", {}))
+        self.curve = _settings_from(CurveSettings, options.get("curve", {}))
+        self.state = EngineState()
+        self.live: dict[str, bool] = {r.room_id: False for r in self.rooms}
+        self.room_of = {lc.entity_id: r.room_id for r in self.rooms for lc in r.lights}
+        self.last: Result | None = None
+        self.decisions: dict[str, deque[str]] = {r.room_id: deque(maxlen=25) for r in self.rooms}
+        self._own_contexts: deque[str] = deque(maxlen=500)
+        self._own_until: dict[str, datetime] = {}
+        self._scene_contexts: dict[str, datetime] = {}
+        self._foreign: set[str] = set()
+        self._scenes: dict[str, str] = {}
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._timer: CALLBACK_TYPE | None = None
+        self._soon: CALLBACK_TYPE | None = None
+
+    # ------------------------------------------------------------------ lifecycle
+
+    @property
+    def watched(self) -> list[str]:
+        ents = set(self.room_of) | sensor_entities(self.rooms)
+        i = self.inputs
+        ents |= {e for e in (i.get("person"), i.get("focus"), i.get("beamer"), i.get("sun", "sun.sun")) if e}
+        ents |= set((i.get("sunrise_helpers") or {}).values())
+        return sorted(ents)
+
+    async def async_start(self) -> None:
+        self._unsubs.append(async_track_state_change_event(self.hass, self.watched, self._on_state))
+        self._unsubs.append(self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._on_call_service))
+        self._tick()
+
+    async def async_stop(self) -> None:
+        for u in self._unsubs:
+            u()
+        self._unsubs.clear()
+        for t in (self._timer, self._soon):
+            if t:
+                t()
+
+    def set_live(self, room_id: str, live: bool) -> None:
+        self.live[room_id] = live
+        self._schedule_soon()
+
+    # ------------------------------------------------------------------ events
+
+    @callback
+    def _on_call_service(self, event: Event) -> None:
+        if event.data.get("domain") == "scene":
+            now = dt_util.utcnow()
+            self._scene_contexts[event.context.id] = now
+            for k in [k for k, t in self._scene_contexts.items() if now - t > timedelta(seconds=30)]:
+                del self._scene_contexts[k]
+
+    @callback
+    def _on_state(self, event: Event) -> None:
+        eid = event.data["entity_id"]
+        if eid in self.room_of:
+            self._classify(eid, event.data.get("old_state"), event.data.get("new_state"))
+        self._schedule_soon()
+
+    def _classify(self, eid: str, old: State | None, new: State | None) -> None:
+        if old is None or new is None or "unavailable" in (old.state, new.state) or "unknown" in (old.state, new.state):
+            return
+        ctx = new.context
+        if ctx.id in self._own_contexts or (ctx.parent_id and ctx.parent_id in self._own_contexts):
+            return
+        until = self._own_until.get(eid)
+        if until and dt_util.utcnow() < until:
+            return
+        o, n = light_state(old), light_state(new)
+        changed = (o.on != n.on
+                   or (n.on and o.brightness is not None and n.brightness is not None and abs(o.brightness - n.brightness) > 3)
+                   or (n.on and o.kelvin and n.kelvin and abs(o.kelvin - n.kelvin) > 150))
+        if not changed:
+            return
+        scene = ctx.id in self._scene_contexts or (ctx.parent_id or "") in self._scene_contexts
+        automation = ctx.user_id is None and ctx.parent_id is not None
+        if automation and not scene and not self.live.get(self.room_of[eid]):
+            return  # shadow room: the old automations are not people
+        self._foreign.add(eid)
+        if scene:
+            self._scenes[eid] = "scene"
+
+    def _schedule_soon(self) -> None:
+        if self._soon is None:
+            self._soon = async_call_later(self.hass, 0.5, self._soon_cb)
+
+    @callback
+    def _soon_cb(self, _now: datetime) -> None:
+        self._soon = None
+        self._tick()
+
+    @callback
+    def _timer_cb(self, _now: datetime) -> None:
+        self._timer = None
+        self._tick()
+
+    # ------------------------------------------------------------------ tick
+
+    def _value(self, eid: str | None) -> str | None:
+        if not eid:
+            return None
+        st = self.hass.states.get(eid)
+        return None if st is None else st.state
+
+    def _inputs(self) -> Inputs:
+        now = dt_util.now()
+        i = self.inputs
+        sun = self.hass.states.get(i.get("sun", "sun.sun"))
+        sensors: dict[str, float | bool | None] = {}
+        for e in sensor_entities(self.rooms):
+            v = self._value(e)
+            if v in (None, "unavailable", "unknown"):
+                sensors[e] = None
+            elif v in ("on", "off"):
+                sensors[e] = v == "on"
+            else:
+                try:
+                    sensors[e] = float(v)
+                except ValueError:
+                    sensors[e] = None
+        sr = self._value((i.get("sunrise_helpers") or {}).get(DAYS[now.weekday()]))
+        try:
+            sunrise = time.fromisoformat(sr) if sr else None
+        except ValueError:
+            sunrise = None
+        foreign, scenes = frozenset(self._foreign), dict(self._scenes)
+        self._foreign.clear()
+        self._scenes.clear()
+        return Inputs(
+            now=now,
+            sun_elevation=sun.attributes.get("elevation") if sun else None,
+            sun_rising=bool(sun.attributes.get("rising")) if sun else False,
+            home=self._value(i.get("person")) == "home",
+            focus=self._value(i.get("focus")) == "on",
+            beamer=self._value(i.get("beamer")) == "on",
+            sunrise_full=sunrise,
+            lights={e: light_state(self.hass.states.get(e)) for e in self.room_of},
+            sensors=sensors,
+            foreign_changes=foreign,
+            scene_changes=scenes,
+        )
+
+    @callback
+    def _tick(self) -> None:
+        if self._timer:
+            self._timer()
+            self._timer = None
+        try:
+            res = step(self.rooms, self.settings, self.curve, self._inputs(), self.state)
+        except Exception:  # never let one bad tick stop the controller
+            _LOGGER.exception("light controller step failed")
+            self._timer = async_call_later(self.hass, 60, self._timer_cb)
+            return
+        self.last = res
+        stamp = dt_util.now().strftime("%H:%M:%S")
+        for c in res.commands:
+            room = self.room_of[c.entity_id]
+            live = self.live.get(room, False)
+            self.decisions[room].appendleft(f"{stamp} {'' if live else '(shadow) '}{_describe(c)}")
+            if live:
+                self._send(c)
+        async_dispatcher_send(self.hass, SIGNAL_UPDATE)
+        self._timer = async_call_later(self.hass, res.next_tick_s, self._timer_cb)
+
+    def _send(self, c: Command) -> None:
+        ctx = Context()
+        self._own_contexts.append(ctx.id)
+        targets = [c.entity_id, *c.companions]
+        until = dt_util.utcnow() + timedelta(seconds=ECHO_WINDOW_S + (c.look.transition or 0))
+        for e in targets:
+            self._own_until[e] = until
+        if not c.look.on:
+            data: dict[str, Any] = {ATTR_ENTITY_ID: c.entity_id}
+            if c.look.transition:
+                data["transition"] = c.look.transition
+            self.hass.async_create_task(self.hass.services.async_call("light", "turn_off", data, context=ctx))
+            return
+        data = {ATTR_ENTITY_ID: c.entity_id}
+        if c.look.brightness is not None:
+            data["brightness_pct"] = c.look.brightness
+        if c.look.kelvin is not None:
+            data["color_temp_kelvin"] = c.look.kelvin
+        if c.look.transition:
+            data["transition"] = c.look.transition
+        self.hass.async_create_task(self.hass.services.async_call("light", "turn_on", data, context=ctx))
+        if c.companions:
+            self.hass.async_create_task(self.hass.services.async_call(
+                "light", "turn_on", {ATTR_ENTITY_ID: list(c.companions)}, context=ctx))
+
+
+def _describe(c: Command) -> str:
+    lk = c.look
+    parts = [c.entity_id, "on" if lk.on else "off"]
+    if lk.brightness is not None:
+        parts.append(f"{lk.brightness}%")
+    if lk.kelvin is not None:
+        parts.append(f"{lk.kelvin}K")
+    return " ".join(parts) + f"  [{c.reason}]"

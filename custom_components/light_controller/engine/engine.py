@@ -1,0 +1,495 @@
+"""The light controller engine: inputs + memory -> flat mode, per-light targets, commands.
+
+`step()` is a pure function apart from mutating the EngineState it is given. It runs on every input
+change and at least every `Result.next_tick_s` seconds. The HA glue and the replay tool both call it.
+
+Per light the engine decides one of:
+  on      switch on with this look if it is off; if it is already on, only adjust it
+  off     switch off if it is on
+  adjust  leave on/off alone; if on, apply the curve and the brightness caps
+  set     drive exactly to this look (ramps and fades)
+  None    not managed right now (manual room, or nothing to do)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
+
+from .curve import CurveSettings, beamer_cap, brightness_cap, kelvin
+from .model import (
+    Command,
+    EngineState,
+    Inputs,
+    LightConfig,
+    LightState,
+    Look,
+    Mode,
+    Result,
+    RoomConfig,
+    RoomKind,
+    RoomState,
+    Settings,
+    Trigger,
+)
+
+FAST_TICK = 15.0
+SLOW_TICK = 60.0
+
+
+@dataclass
+class Target:
+    kind: str  # on | off | adjust | set | hold
+    look: Look | None
+    reason: str
+
+
+def _t(now: datetime) -> time:
+    return now.time()
+
+
+def _between(t: time, start: time, end: time) -> bool:
+    """start <= t < end, wrapping over midnight."""
+    if start <= end:
+        return start <= t < end
+    return t >= start or t < end
+
+
+def _at(now: datetime, t: time) -> datetime:
+    return now.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
+
+
+@dataclass
+class Context:
+    rooms: tuple[RoomConfig, ...]
+    s: Settings
+    cs: CurveSettings
+    inp: Inputs
+    st: EngineState
+    mode: Mode
+    kelvin: int
+    cap: int
+    prev_kelvin: int
+    desk_away: bool
+    fast: bool = False
+
+
+# --------------------------------------------------------------------------- mode
+
+
+def _wake_times(inp: Inputs, s: Settings) -> tuple[datetime, datetime, datetime] | None:
+    if inp.sunrise_full is None:
+        return None
+    full = _at(inp.now, inp.sunrise_full)
+    start = full - timedelta(minutes=s.sunrise_duration_min)
+    return start - timedelta(minutes=s.wake_lead_min), start, full
+
+
+def _update_dull(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineState) -> None:
+    desk = next((r for r in rooms if r.kind is RoomKind.DESK and r.lux_sensor), None)
+    if desk is None:
+        return
+    rs = st.rooms.get(desk.room_id)
+    # while the desk lights fade or ramp, the desk lux sensor mostly measures them: freeze
+    if rs is not None and ((rs.empty_since is not None and rs.stored) or rs.ramp_from):
+        return
+    lux = inp.sensors.get(desk.lux_sensor)
+    now = inp.now
+    low = lux is None or lux < s.dull_lux
+    high = lux is not None and lux > s.dull_lux * s.bright_lux_factor
+    st.lux_low_since = (st.lux_low_since or now) if low else None
+    st.lux_high_since = (st.lux_high_since or now) if high else None
+    if not st.dull and st.lux_low_since and now - st.lux_low_since >= timedelta(minutes=s.dull_delay_min):
+        st.dull = True
+    if st.dull and st.lux_high_since and now - st.lux_high_since >= timedelta(minutes=s.bright_delay_min):
+        st.dull = False
+
+
+def flat_mode(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineState) -> Mode:
+    now, t = inp.now, _t(inp.now)
+    if inp.home:
+        st.away_since = st.someone_home_until = None
+    else:
+        st.away_since = st.away_since or now
+        someone = st.someone_home_until is not None and now < st.someone_home_until
+        if now - st.away_since >= timedelta(minutes=s.away_delay_min) and not someone:
+            return Mode.AWAY
+    wt = _wake_times(inp, s)
+    if wt is not None:
+        win, _start, full = wt
+        if win <= now < _at(now, s.wake_end) and (now < full or inp.focus):
+            return Mode.WAKE
+    if inp.focus and (t >= s.sleep_from or (wt is not None and now < wt[0])):
+        return Mode.SLEEP
+    if inp.beamer:
+        return Mode.BEAMER
+    if t >= s.wind_down_start or t < s.dull_start:
+        return Mode.WIND_DOWN
+    if t.hour >= 12 and inp.sun_elevation is not None and inp.sun_elevation < s.evening_sun:
+        return Mode.EVENING
+    _update_dull(rooms, s, inp, st)
+    if st.dull:
+        return Mode.DULL
+    return Mode.DAY
+
+
+# --------------------------------------------------------------------------- rooms
+# (desk occupancy is updated inside _desk; mode and desk-away use the previous tick, which is fine)
+
+
+def _desk_away(c_rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineState, mode: Mode) -> bool:
+    if mode not in (Mode.DAY, Mode.DULL) or not inp.home:
+        return False
+    if not _between(_t(inp.now), s.desk_away_from, s.desk_away_until):
+        return False
+    desk = next((r for r in c_rooms if r.kind is RoomKind.DESK), None)
+    if desk is None:
+        return False
+    rs = st.rooms.get(desk.room_id)
+    return (rs is not None and not rs.occupied and rs.empty_since is not None
+            and inp.now - rs.empty_since >= timedelta(minutes=s.desk_away_delay_min))
+
+
+def _ambient(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
+    s, mode, now = ctx.s, ctx.mode, ctx.inp.now
+    out: dict[str, Target] = {}
+    today = now.date().isoformat()
+    active: set[Trigger] = set()
+    if mode is Mode.WAKE and ctx.st.wake_motion_date == today:
+        active.add(Trigger.WAKE)
+    if mode is Mode.DULL:
+        active.add(Trigger.DULL)
+    if mode is Mode.EVENING:
+        active.add(Trigger.EVENING)
+    if ctx.desk_away:
+        active.add(Trigger.DESK_AWAY)
+    if mode is Mode.BEAMER and _t(now) >= s.beamer_bedtime:
+        active.add(Trigger.BEAMER_BEDTIME)
+    for lc in room.lights:
+        k = ctx.kelvin if lc.follow_curve else None
+        if mode in (Mode.AWAY, Mode.SLEEP):
+            out[lc.entity_id] = Target("off", None, mode.value)
+            continue
+        if lc.off_at is not None and _between(_t(now), lc.off_at, time(12, 0)):
+            out[lc.entity_id] = Target("off", None, f"off after {lc.off_at:%H:%M}")
+            continue
+        if mode is Mode.BEAMER and lc.beamer_off:
+            out[lc.entity_id] = Target("off", None, "beamer")
+            continue
+        hit = sorted(t.value for t in active & lc.on_in)
+        if hit:
+            trig = hit[0]
+            if trig == Trigger.WAKE:
+                look = Look(True, s.wake_flat_brightness, k, s.wake_flat_fade_s)
+            elif trig == Trigger.BEAMER_BEDTIME:
+                look = Look(True, s.beamer_bedtime_brightness, ctx.cs.night_kelvin if lc.follow_curve else None)
+            elif trig == Trigger.EVENING:
+                b = s.evening_late_brightness if _t(now) >= s.evening_dim_after else 100
+                look = Look(True, min(b, ctx.cap), k)
+            else:
+                look = Look(True, min(100, ctx.cap), k)
+            out[lc.entity_id] = Target("on", look, trig)
+            continue
+        if lc.entity_id in rs.auto_on and mode is Mode.DAY and Trigger.DESK_AWAY in lc.on_in:
+            out[lc.entity_id] = Target("off", None, "back at the desk / bright again")
+            continue
+        out[lc.entity_id] = Target("adjust", None, mode.value)
+    return out
+
+
+def _bedroom(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
+    s, inp, now, st = ctx.s, ctx.inp, ctx.inp.now, ctx.st
+    out: dict[str, Target] = {}
+    wt = _wake_times(inp, s)
+    today = now.date().isoformat()
+    for i, lc in enumerate(room.lights):
+        if ctx.mode in (Mode.AWAY, Mode.SLEEP):
+            out[lc.entity_id] = Target("off", None, ctx.mode.value)
+            continue
+        if i == 0 and wt is not None and ctx.mode is Mode.WAKE:
+            _win, start, full = wt
+            if start <= now < full:
+                ls = inp.lights.get(lc.entity_id, LightState(available=False))
+                if st.wake_date != today and not ls.on and ls.available:
+                    st.wake_date = today  # the ramp starts only on a light that is off
+                if st.wake_date == today:
+                    p = (now - start) / (full - start)
+                    step = int(p * 30) / 30  # 30 steps, like the old ramp
+                    b = max(1, round(1 + 99 * step))
+                    kv = round((s.sunrise_start_kelvin + (s.sunrise_end_kelvin - s.sunrise_start_kelvin) * step) / 100) * 100
+                    out[lc.entity_id] = Target("set", Look(True, b, kv, 110), "sunrise ramp")
+                    ctx.fast = True
+                    continue
+        out[lc.entity_id] = Target("adjust", None, ctx.mode.value)
+    return out
+
+
+def _house_brightness(ctx: Context) -> int | None:
+    best = None
+    for room in ctx.rooms:
+        if room.kind not in (RoomKind.AMBIENT, RoomKind.BEDROOM):
+            continue
+        for lc in room.lights:
+            ls = ctx.inp.lights.get(lc.entity_id)
+            if ls and ls.on and ls.dimmable and ls.brightness is not None:
+                best = max(best or 0, ls.brightness)
+    return best
+
+
+def _passage(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
+    s, inp, now = ctx.s, ctx.inp, ctx.inp.now
+    t = _t(now)
+    motion = bool(inp.sensors.get(room.motion_sensor)) if room.motion_sensor else False
+    lux = inp.sensors.get(room.lux_sensor) if room.lux_sensor else None
+    if motion:
+        rs.last_motion = now
+    blocked = _between(t, time(0, 0), s.night_end) or (inp.focus and t >= s.focus_block_after)
+    night = _between(t, s.night_start, s.night_end)
+    out: dict[str, Target] = {}
+    any_on = any(inp.lights.get(lc.entity_id, LightState()).on for lc in room.lights)
+    for lc in room.lights:
+        ls = inp.lights.get(lc.entity_id, LightState(available=False))
+        if ctx.mode is Mode.AWAY or (ctx.mode is Mode.SLEEP and not motion):
+            out[lc.entity_id] = Target("off", None, ctx.mode.value)
+        elif motion and not any_on and not blocked and (lux is None or lux < s.passage_lux):
+            if night:
+                look = Look(True, s.nightlight_brightness, s.nightlight_kelvin)
+            else:
+                look = Look(True, _house_brightness(ctx) or s.passage_dim_level, ctx.kelvin if lc.follow_curve else None)
+            out[lc.entity_id] = Target("on", look, "motion")
+        elif ls.on and lc.entity_id in rs.auto_on and not motion and rs.last_motion is not None \
+                and now - rs.last_motion >= timedelta(minutes=s.passage_off_delay_min):
+            out[lc.entity_id] = Target("off", None, "no motion")
+        elif lc.entity_id in rs.auto_on:
+            out[lc.entity_id] = Target("hold", None, "motion light on")
+        else:
+            out[lc.entity_id] = Target("adjust", None, ctx.mode.value)
+    return out
+
+
+def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
+    s, inp, now = ctx.s, ctx.inp, ctx.inp.now
+    t = _t(now)
+    occupied = bool(inp.sensors.get(room.presence_sensor)) if room.presence_sensor else False
+    lux = inp.sensors.get(room.lux_sensor) if room.lux_sensor else None
+    states = {lc.entity_id: inp.lights.get(lc.entity_id, LightState(available=False)) for lc in room.lights}
+    dimmables = [lc for lc in room.lights if states[lc.entity_id].dimmable]
+    out: dict[str, Target] = {}
+
+    if occupied and not rs.occupied:
+        rs.occupied, rs.occupied_since = True, now
+        if rs.empty_since is not None and rs.stored:
+            # back during or after the fade: ramp up from where the lights are now
+            rs.ramp_from = {e: (states[e].brightness or 0) if states[e].on else 0 for e in rs.stored}
+        rs.empty_since = None
+    elif not occupied and rs.occupied:
+        rs.occupied, rs.empty_since, rs.ramp_from = False, now, {}
+    elif rs.empty_since is None and not occupied and rs.occupied_since is None:
+        rs.empty_since = now  # first tick after start
+
+    if ctx.mode in (Mode.AWAY, Mode.SLEEP):
+        return {lc.entity_id: Target("off", None, ctx.mode.value) for lc in room.lights}
+
+    blocked = _between(t, time(0, 0), s.night_end) or (inp.focus and t >= s.focus_block_after)
+    if occupied:
+        any_on = any(st.on for st in states.values())
+        dark = lux is None or lux < s.desk_lux
+        if not any_on and (blocked or not dark) and not rs.ramp_from:
+            return {lc.entity_id: Target("adjust", None, "desk: bright enough" if not blocked else "desk: blocked")
+                    for lc in room.lights}
+        since = (now - rs.occupied_since).total_seconds() if rs.occupied_since else 1e9
+        ramping = bool(rs.ramp_from)
+        p_ramp = min(since / s.desk_ramp_s, 1.0)
+        for lc in room.lights:
+            e = lc.entity_id
+            if states[e].dimmable:
+                goal = rs.stored.get(e, 100) if rs.stored else 100
+                if ramping:
+                    b0 = rs.ramp_from.get(e, 0)
+                    if blocked and b0 == 0:
+                        out[e] = Target("adjust", None, "desk ramp: off light stays off at night")
+                        continue
+                    out[e] = Target("set", Look(True, max(1, round(b0 + (goal - b0) * p_ramp * p_ramp)), None, FAST_TICK / 3),
+                                    "desk ramp")
+                    ctx.fast = True
+                else:
+                    out[e] = Target("on", Look(True, goal), "at the desk")
+            else:
+                if ramping and p_ramp < 1:
+                    out[e] = Target("adjust", None, "desk ramp")
+                elif since >= lc.on_delay_s:
+                    out[e] = Target("on", Look(True), "at the desk")
+                else:
+                    out[e] = Target("adjust", None, f"on after {lc.on_delay_s}s")
+                    ctx.fast = True
+        if ramping and p_ramp >= 1:
+            rs.ramp_from, rs.stored = {}, {}
+        return out
+
+    # empty
+    gone = (now - rs.empty_since).total_seconds() if rs.empty_since else 0
+    if gone < s.desk_empty_s:
+        ctx.fast = ctx.fast or any(st.on for st in states.values())
+        return {lc.entity_id: Target("adjust", None, "desk just left") for lc in room.lights}
+    if not rs.stored:
+        rs.stored = {lc.entity_id: (states[lc.entity_id].brightness or 100) if (states[lc.entity_id].brightness or 0) >= 5 else 100
+                     for lc in dimmables if states[lc.entity_id].on}
+    total = s.desk_empty_s + s.desk_fade_s
+    for lc in room.lights:
+        e = lc.entity_id
+        if gone >= total:
+            out[e] = Target("off", None, "desk empty")
+        elif states[e].dimmable:
+            if e in rs.stored:
+                p = gone / (total + 30)
+                out[e] = Target("set", Look(True, max(1, round(rs.stored[e] * (1 - p) ** 2)), None, FAST_TICK), "desk fade")
+                ctx.fast = True
+            else:
+                out[e] = Target("adjust", None, "desk fade")
+        else:
+            out[e] = Target("off", None, "desk fade") if gone >= 90 else Target("adjust", None, "desk fade")
+    return out
+
+
+# --------------------------------------------------------------------------- planning
+
+
+def _near(a: int | None, b: int | None, tol: int) -> bool:
+    return a is None or b is None or abs(a - b) <= tol
+
+
+def _plan_light(ctx: Context, room: RoomConfig, lc: LightConfig, tg: Target, soft: bool) -> Look | None:
+    """Turn a target into the look to send, or None if nothing needs to change."""
+    ls = ctx.inp.lights.get(lc.entity_id)
+    if ls is None or not ls.available:
+        return None
+    s = ctx.s
+    if tg.kind == "off":
+        return Look(False, transition=3) if ls.on else None
+    if tg.kind == "on" and not ls.on:
+        if soft:
+            return None
+        lk = tg.look or Look(True)
+        b = lk.brightness if ls.dimmable else None
+        kv = _clamp_k(lk.kelvin, ls) if ls.color_temp else None
+        return Look(True, b, kv, lk.transition if lk.transition is not None else 2)
+    if tg.kind == "set":
+        lk = tg.look
+        assert lk is not None
+        b = lk.brightness if ls.dimmable else None
+        if ls.on and _near(ls.brightness, b, 0) and (lk.kelvin is None or _near(ls.kelvin, lk.kelvin, 50)):
+            return None
+        return Look(True, b, _clamp_k(lk.kelvin, ls) if ls.color_temp else None, lk.transition)
+    if tg.kind == "hold" or not ls.on:
+        return None
+    # adjust (also "on" for a light that is already on)
+    if room.kind is RoomKind.DESK:
+        return None
+    b, kv = ls.brightness, ls.kelvin
+    if ls.dimmable and b is not None:
+        if ctx.mode is Mode.WIND_DOWN:
+            b = min(b, ctx.cap)
+        elif ctx.mode is Mode.BEAMER:
+            b = min(b, beamer_cap(ctx.inp.now, ctx.cs))
+    if lc.follow_curve and ls.color_temp and kv is not None:
+        target_k = _clamp_k(ctx.kelvin, ls)
+        on_curve = _near(kv, ctx.prev_kelvin, 160) or _near(kv, ctx.kelvin, 160)
+        late = _between(_t(ctx.inp.now), time(21, 0), time(5, 0))
+        if on_curve or (late and kv > target_k):
+            kv = target_k
+    changed_b = b is not None and ls.brightness is not None and b < ls.brightness - s.brightness_tolerance
+    changed_k = kv is not None and ls.kelvin is not None and abs(kv - ls.kelvin) > s.kelvin_tolerance
+    if not (changed_b or changed_k):
+        return None
+    return Look(True, b if changed_b else None, kv if changed_k else None, 300 if changed_b else 60)
+
+
+def _clamp_k(k: int | None, ls: LightState) -> int | None:
+    if k is None:
+        return None
+    return max(ls.min_kelvin, min(ls.max_kelvin, k))
+
+
+def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inputs, st: EngineState) -> Result:
+    now = inp.now
+    for r in rooms:
+        st.rooms.setdefault(r.room_id, RoomState())
+
+    # the tracked person is away, but someone switches lights, or the entrance sees motion while that
+    # is going on: someone else is home (there is no presence input for them)
+    by_light = {lc.entity_id: r for r in rooms for lc in r.lights}
+    if not inp.home:
+        hold = timedelta(hours=s.someone_home_h)
+        if any(inp.lights.get(e, LightState()).on for e in inp.foreign_changes if e in by_light):
+            st.someone_home_until = now + hold
+        elif st.someone_home_until is not None and now < st.someone_home_until and any(
+                inp.sensors.get(r.motion_sensor) for r in rooms if r.kind is RoomKind.PASSAGE and r.motion_sensor):
+            st.someone_home_until = now + hold
+
+    mode = flat_mode(rooms, s, inp, st)
+    if mode is not st.mode:
+        st.mode, st.mode_since = mode, now
+        for rs in st.rooms.values():
+            rs.manual_since = rs.scene_since = None
+
+    # first entrance motion of the morning
+    if mode is Mode.WAKE:
+        today = now.date().isoformat()
+        for r in rooms:
+            if r.kind is RoomKind.PASSAGE and r.motion_sensor and inp.sensors.get(r.motion_sensor):
+                st.wake_motion_date = today
+
+    # foreign changes: scene -> stays automatic, anything else -> room hands off
+    for e in inp.foreign_changes:
+        r = by_light.get(e)
+        if r is None:
+            continue
+        rs = st.rooms[r.room_id]
+        rs.auto_on.discard(e)
+        if e in inp.scene_changes:
+            rs.scene_since = now
+        else:
+            rs.manual_since = now
+    for r in rooms:
+        rs = st.rooms[r.room_id]
+        for lc in r.lights:
+            ls = inp.lights.get(lc.entity_id)
+            if ls is not None and ls.available and not ls.on:
+                rs.auto_on.discard(lc.entity_id)
+
+    kv = kelvin(now, inp.sun_elevation, cs)
+    prev = kelvin(now - timedelta(minutes=1), inp.sun_elevation, cs)
+    cap = brightness_cap(now, cs)
+    ctx = Context(rooms, s, cs, inp, st, mode, kv, cap, prev, _desk_away(rooms, s, inp, st, mode))
+
+    commands: list[Command] = []
+    targets: dict[str, tuple[Look | None, str]] = {}
+    for r in rooms:
+        rs = st.rooms[r.room_id]
+        fn = {RoomKind.AMBIENT: _ambient, RoomKind.BEDROOM: _bedroom,
+              RoomKind.PASSAGE: _passage, RoomKind.DESK: _desk}[r.kind]
+        tgs = fn(ctx, r, rs)
+        hard = soft = False
+        if rs.manual_since is not None:
+            if now - rs.manual_since < timedelta(hours=s.manual_max_h):
+                hard = True
+            else:
+                soft = True
+        scene = rs.scene_since is not None
+        for lc in r.lights:
+            tg = tgs.get(lc.entity_id)
+            if tg is None or hard:
+                targets[lc.entity_id] = (None, "manual" if hard else "-")
+                continue
+            if scene and tg.kind in ("on", "off"):
+                tg = Target("adjust", None, f"scene ({tg.reason})")
+            look = _plan_light(ctx, r, lc, tg, soft)
+            targets[lc.entity_id] = (tg.look, f"{tg.kind}: {tg.reason}")
+            if look is None:
+                continue
+            commands.append(Command(lc.entity_id, look, f"{mode.value}/{r.room_id}: {tg.kind} ({tg.reason})",
+                                    lc.companions if look.on else ()))
+            if look.on and not inp.lights[lc.entity_id].on and tg.kind in ("on", "set"):
+                rs.auto_on.add(lc.entity_id)
+
+    return Result(mode, kv, cap, commands, targets, FAST_TICK if ctx.fast else SLOW_TICK)

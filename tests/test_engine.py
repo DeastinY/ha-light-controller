@@ -1,0 +1,247 @@
+"""Engine behaviour tests (no Home Assistant needed)."""
+
+from __future__ import annotations
+
+import sys
+from datetime import datetime, time, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "light_controller"))
+
+from engine.config import rooms_from_list  # noqa: E402
+from engine.curve import CurveSettings, beamer_cap, brightness_cap, kelvin  # noqa: E402
+from engine.engine import step  # noqa: E402
+from engine.model import EngineState, Inputs, LightState, Mode, Settings  # noqa: E402
+
+TZ = ZoneInfo("Europe/Berlin")
+ROOMS = rooms_from_list([
+    {"room_id": "bedroom", "kind": "bedroom", "lights": [{"entity_id": "light.bed"}]},
+    {"room_id": "entrance", "kind": "passage", "motion_sensor": "binary_sensor.motion", "lux_sensor": "sensor.lux",
+     "lights": [{"entity_id": "light.hall"}]},
+    {"room_id": "living", "kind": "ambient", "lights": [
+        {"entity_id": "light.lamp", "on_in": ["wake", "dull", "evening", "desk_away", "beamer_bedtime"]},
+        {"entity_id": "light.tree", "on_in": ["dull", "evening"], "beamer_off": True},
+        {"entity_id": "light.twinkly", "on_in": ["evening"], "follow_curve": False, "off_at": "23:30"}]},
+    {"room_id": "office", "kind": "desk", "presence_sensor": "binary_sensor.desk", "lux_sensor": "sensor.desk_lux",
+     "lights": [{"entity_id": "light.bar", "follow_curve": False}, {"entity_id": "light.plug", "follow_curve": False, "on_delay_s": 120}]},
+])
+WHITE = LightState(on=False, brightness=None, kelvin=None, min_kelvin=1500, max_kelvin=6500)
+PLUG = LightState(on=False, dimmable=False, color_temp=False)
+
+
+def at(h: int, m: int = 0, day: int = 2) -> datetime:
+    return datetime(2026, 12, day, h, m, tzinfo=TZ)
+
+
+class Sim:
+    """Closed loop: commands are applied to the lights."""
+
+    def __init__(self, **lights: LightState):
+        self.lights = {"light.bed": WHITE, "light.hall": WHITE, "light.lamp": WHITE, "light.tree": WHITE,
+                       "light.twinkly": LightState(color_temp=False), "light.bar": LightState(color_temp=False), "light.plug": PLUG}
+        self.lights.update({k.replace("_", "."): v for k, v in lights.items()})
+        self.sensors = {"binary_sensor.motion": False, "sensor.lux": 5.0, "binary_sensor.desk": False, "sensor.desk_lux": 500.0}
+        self.st = EngineState()
+        self.s = Settings()
+
+    def tick(self, now: datetime, *, home=True, focus=False, beamer=False, sun=-20.0, foreign=(), scenes=None, sunrise=time(8, 30)):
+        res = step(ROOMS, self.s, CurveSettings(), Inputs(
+            now=now, sun_elevation=sun, sun_rising=now.hour < 12, home=home, focus=focus, beamer=beamer, sunrise_full=sunrise,
+            lights=dict(self.lights), sensors=dict(self.sensors), foreign_changes=frozenset(foreign), scene_changes=scenes or {}), self.st)
+        for c in res.commands:
+            old = self.lights[c.entity_id]
+            self.lights[c.entity_id] = LightState(
+                available=True, on=c.look.on, brightness=c.look.brightness if c.look.brightness is not None else old.brightness,
+                kelvin=c.look.kelvin if c.look.kelvin is not None else old.kelvin, dimmable=old.dimmable, color_temp=old.color_temp,
+                min_kelvin=old.min_kelvin, max_kelvin=old.max_kelvin)
+        return res
+
+    def human(self, now: datetime, entity: str, on: bool, scene: bool = False, **kw):
+        self.lights[entity] = LightState(on=on, brightness=50 if on else None, kelvin=3000 if on else None,
+                                         dimmable=self.lights[entity].dimmable, color_temp=self.lights[entity].color_temp)
+        return self.tick(now, foreign=[entity], scenes={entity: "scene.x"} if scene else None, **kw)
+
+
+# ----------------------------------------------------------------------------- curve
+
+def test_curve_matches_the_old_template_sensors():
+    assert kelvin(at(6, 30), -10) == 2000
+    assert kelvin(at(7, 30), -5) == 3500
+    assert kelvin(at(10), 10) == 5000
+    assert kelvin(at(15), 9.6) == 4700  # sun pulls it down in the afternoon
+    assert kelvin(at(17), -6) == 2700
+    assert kelvin(at(22, 30), -40) == 2400
+    assert kelvin(at(23, 45), -40) == 2000
+    assert brightness_cap(at(21)) == 100
+    assert brightness_cap(at(22, 45)) == 50
+    assert brightness_cap(at(23, 40)) == 25
+    assert beamer_cap(at(17)) == 40
+    assert beamer_cap(at(23, 45)) == 1
+
+
+# ----------------------------------------------------------------------------- modes
+
+def test_mode_priorities():
+    sim = Sim()
+    assert sim.tick(at(16), sun=1).mode is Mode.EVENING
+    assert sim.tick(at(16, 5), sun=1, beamer=True).mode is Mode.BEAMER
+    assert sim.tick(at(22, 30)).mode is Mode.WIND_DOWN
+    assert sim.tick(at(22, 40), focus=True).mode is Mode.SLEEP
+    assert sim.tick(at(7, 45, day=3), focus=True).mode is Mode.WAKE  # ramp 07:30-08:30
+    assert sim.tick(at(7, 0, day=3), focus=True).mode is Mode.WAKE  # 30 min lead
+    assert sim.tick(at(6, 50, day=3), focus=True).mode is Mode.SLEEP
+
+
+def test_away_after_15_minutes_switches_everything_off():
+    sim = Sim(light_lamp=LightState(on=True, brightness=80, kelvin=2700))
+    sim.tick(at(16), sun=1, home=False)
+    assert sim.lights["light.lamp"].on
+    res = sim.tick(at(16, 16), sun=1, home=False)
+    assert res.mode is Mode.AWAY and not sim.lights["light.lamp"].on
+
+
+def test_someone_home_while_the_person_is_away_keeps_the_lights():
+    sim = Sim()
+    sim.tick(at(16), sun=1, home=False)
+    sim.tick(at(16, 20), sun=1, home=False)
+    res = sim.human(at(16, 30), "light.lamp", True, scene=True, sun=1, home=False)
+    assert res.mode is Mode.EVENING
+    assert sim.lights["light.lamp"].on
+    assert sim.tick(at(19, 31), sun=-30, home=False).mode is Mode.AWAY  # 3 h without a sign of life
+
+
+# ----------------------------------------------------------------------------- ambient
+
+def test_evening_switches_on_and_wind_down_only_dims():
+    sim = Sim()
+    sim.tick(at(15, 50), sun=4)
+    assert sim.lights["light.lamp"].on and sim.lights["light.lamp"].brightness == 100
+    assert sim.lights["light.twinkly"].on
+    sim.tick(at(19, 30), sun=-30)
+    assert sim.lights["light.lamp"].brightness == 100  # already on: not re-levelled
+    sim.tick(at(22, 45), sun=-40)
+    assert sim.lights["light.lamp"].brightness == 50
+    assert sim.lights["light.lamp"].kelvin == 2300
+    sim.tick(at(23, 31), sun=-40)
+    assert not sim.lights["light.twinkly"].on  # off_at 23:30
+    assert sim.lights["light.lamp"].on
+
+
+def test_manual_off_is_respected_until_the_next_mode():
+    sim = Sim()
+    sim.tick(at(15, 50), sun=4)
+    sim.human(at(16, 0), "light.lamp", False, sun=2)
+    sim.tick(at(17, 0), sun=-6)
+    assert not sim.lights["light.lamp"].on  # same mode: stays off
+    sim.tick(at(18, 0), sun=-14, beamer=True)  # mode change resets the hand-off ...
+    assert not sim.lights["light.lamp"].on  # ... but beamer never switches on
+
+
+def test_scene_is_a_new_base_not_a_hand_off():
+    sim = Sim()
+    sim.tick(at(15, 50), sun=4)
+    sim.human(at(16, 0), "light.tree", False, scene=True, sun=2)
+    sim.tick(at(16, 10), sun=1)
+    assert not sim.lights["light.tree"].on  # not fought
+    sim.tick(at(22, 45), sun=-40)  # wind-down still dims the lamp (scene room stays automatic)
+    assert sim.lights["light.lamp"].brightness == 50
+
+
+def test_beamer_turns_tree_off_and_caps():
+    sim = Sim()
+    sim.tick(at(17), sun=-6)
+    sim.tick(at(20), sun=-30, beamer=True)
+    assert not sim.lights["light.tree"].on
+    assert sim.lights["light.lamp"].brightness <= 31
+    sim.tick(at(23, 31), sun=-40, beamer=True)
+    assert sim.lights["light.lamp"].brightness == 1
+
+
+# ----------------------------------------------------------------------------- bedroom / wake
+
+def test_sunrise_ramp_and_first_motion():
+    sim = Sim()
+    sim.tick(at(7, 25, day=3), focus=True)
+    assert not sim.lights["light.bed"].on
+    sim.tick(at(7, 31, day=3), focus=True)
+    assert sim.lights["light.bed"].on and sim.lights["light.bed"].brightness <= 5
+    sim.tick(at(8, 0, day=3), focus=True)
+    assert 45 <= sim.lights["light.bed"].brightness <= 55
+    assert not sim.lights["light.lamp"].on
+    sim.sensors["binary_sensor.motion"] = True
+    sim.tick(at(8, 1, day=3), focus=True)
+    assert sim.lights["light.lamp"].on and sim.lights["light.lamp"].brightness == 70
+
+
+def test_switching_the_bedroom_off_ends_the_ramp():
+    sim = Sim()
+    sim.tick(at(7, 40, day=3), focus=True)
+    sim.human(at(7, 45, day=3), "light.bed", False, focus=True)
+    sim.tick(at(8, 0, day=3), focus=True)
+    assert not sim.lights["light.bed"].on
+
+
+# ----------------------------------------------------------------------------- passage
+
+def test_entrance_motion_light():
+    sim = Sim(light_lamp=LightState(on=True, brightness=60, kelvin=2700))
+    sim.sensors["binary_sensor.motion"] = True
+    sim.tick(at(19), sun=-30)
+    assert sim.lights["light.hall"].on and sim.lights["light.hall"].brightness == 60
+    sim.sensors["binary_sensor.motion"] = False
+    sim.tick(at(19, 1), sun=-30)
+    assert sim.lights["light.hall"].on
+    sim.tick(at(19, 3), sun=-30)
+    assert not sim.lights["light.hall"].on
+
+
+def test_entrance_nightlight_and_cat_block():
+    sim = Sim()
+    sim.sensors["binary_sensor.motion"] = True
+    sim.tick(at(23, 10), sun=-40)
+    assert sim.lights["light.hall"].brightness == 5 and sim.lights["light.hall"].kelvin == 1800
+    sim.lights["light.hall"] = WHITE
+    sim.st.rooms["entrance"].auto_on.clear()
+    sim.tick(at(2, 0, day=3), sun=-50)
+    assert not sim.lights["light.hall"].on
+
+
+# ----------------------------------------------------------------------------- desk
+
+def test_desk_on_fade_and_ramp():
+    sim = Sim()
+    sim.sensors["sensor.desk_lux"] = 100.0
+    sim.sensors["binary_sensor.desk"] = True
+    t = at(16)
+    sim.tick(t, sun=1)
+    assert sim.lights["light.bar"].on and not sim.lights["light.plug"].on
+    sim.tick(t + timedelta(seconds=121), sun=1)
+    assert sim.lights["light.plug"].on
+    sim.sensors["binary_sensor.desk"] = False
+    t2 = t + timedelta(minutes=10)
+    sim.tick(t2, sun=1)
+    sim.tick(t2 + timedelta(seconds=90), sun=1)
+    b = sim.lights["light.bar"].brightness
+    assert sim.lights["light.bar"].on and 40 <= b <= 65
+    sim.tick(t2 + timedelta(seconds=95), sun=1)
+    assert not sim.lights["light.plug"].on
+    sim.sensors["binary_sensor.desk"] = True
+    t3 = t2 + timedelta(seconds=120)
+    sim.tick(t3, sun=1)
+    sim.tick(t3 + timedelta(seconds=61), sun=1)
+    assert sim.lights["light.bar"].brightness == 100 and not sim.lights["light.plug"].on
+    sim.tick(t3 + timedelta(seconds=121), sun=1)
+    assert sim.lights["light.plug"].on  # Donut-style delay after sitting down
+
+
+def test_desk_off_after_five_minutes():
+    sim = Sim()
+    sim.sensors["sensor.desk_lux"] = 100.0
+    sim.sensors["binary_sensor.desk"] = True
+    sim.tick(at(16), sun=1)
+    sim.sensors["binary_sensor.desk"] = False
+    sim.tick(at(16, 10), sun=1)
+    sim.tick(at(16, 15, ), sun=1)
+    sim.tick(at(16, 15) + timedelta(seconds=30), sun=1)
+    assert not sim.lights["light.bar"].on

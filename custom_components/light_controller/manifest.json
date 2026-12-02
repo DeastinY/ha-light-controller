@@ -1,0 +1,13 @@
+{
+  "domain": "light_controller",
+  "name": "Light Controller",
+  "codeowners": ["@DeastinY"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/DeastinY/ha-light-controller",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/DeastinY/ha-light-controller/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

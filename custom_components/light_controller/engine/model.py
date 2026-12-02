@@ -1,0 +1,191 @@
+"""Data model shared by the engine, the HA glue and the replay tool. No Home Assistant imports."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, time
+from enum import StrEnum
+
+
+class Mode(StrEnum):
+    AWAY = "away"
+    WAKE = "wake"
+    SLEEP = "sleep"
+    BEAMER = "beamer"
+    WIND_DOWN = "wind_down"
+    EVENING = "evening"
+    DULL = "dull"
+    DAY = "day"
+
+
+class RoomKind(StrEnum):
+    AMBIENT = "ambient"  # living room, kitchen, attic: on with dull/evening/desk-away/wake
+    BEDROOM = "bedroom"  # sunrise ramp
+    PASSAGE = "passage"  # motion light (entrance)
+    DESK = "desk"  # desk presence with fade out / ramp up
+
+
+class Trigger(StrEnum):
+    """Situations in which an ambient light is switched on (per light, configurable)."""
+
+    WAKE = "wake"  # first motion of the morning
+    DULL = "dull"
+    EVENING = "evening"
+    DESK_AWAY = "desk_away"
+    BEAMER_BEDTIME = "beamer_bedtime"  # 23:30 cue while the beamer runs
+
+
+@dataclass(frozen=True)
+class LightConfig:
+    entity_id: str
+    on_in: frozenset[Trigger] = frozenset()  # ambient rooms only
+    follow_curve: bool = True  # colour temperature follows the day curve
+    beamer_off: bool = False  # switched off when the beamer starts
+    off_at: time | None = None  # switched off at this time every night (Twinkly)
+    on_delay_s: int = 0  # desk: switched on this long after sitting down (Donut)
+    companions: tuple[str, ...] = ()  # entities switched on together with it (WLED segments)
+
+
+@dataclass(frozen=True)
+class RoomConfig:
+    room_id: str
+    name: str
+    kind: RoomKind
+    lights: tuple[LightConfig, ...]
+    motion_sensor: str | None = None  # passage
+    lux_sensor: str | None = None  # passage / desk
+    presence_sensor: str | None = None  # desk
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Options of the integration (live-editable)."""
+
+    away_delay_min: int = 15
+    dull_lux: float = 300.0
+    dull_delay_min: int = 10
+    bright_lux_factor: float = 1.3  # dull ends above dull_lux * factor ...
+    bright_delay_min: int = 20  # ... for this long
+    dull_start: time = time(8, 0)
+    evening_sun: float = 5.0  # evening starts when the setting sun is below this
+    evening_dim_after: time = time(19, 0)
+    evening_late_brightness: int = 60
+    wind_down_start: time = time(22, 0)
+    wind_down_end: time = time(2, 0)
+    sleep_from: time = time(18, 0)  # Focus counts as sleep only from here (mornings are wake)
+    wake_lead_min: int = 30  # wake mode starts this long before the ramp
+    wake_end: time = time(12, 0)
+    sunrise_duration_min: int = 60
+    sunrise_start_kelvin: int = 2000
+    sunrise_end_kelvin: int = 5000
+    wake_flat_brightness: int = 70
+    wake_flat_fade_s: int = 180
+    desk_away_from: time = time(8, 0)
+    desk_away_until: time = time(18, 0)
+    desk_away_delay_min: float = 5.0  # desk empty this long before the flat goes bright
+    passage_lux: float = 30.0
+    passage_off_delay_min: float = 2.0
+    passage_dim_level: int = 5
+    night_start: time = time(23, 0)  # passage nightlight
+    night_end: time = time(6, 30)  # also: nothing is switched on 00:00 - night_end (cats)
+    nightlight_brightness: int = 5
+    nightlight_kelvin: int = 1800
+    focus_block_after: time = time(21, 0)  # Focus on after this: motion/desk never switch on
+    desk_lux: float = 300.0
+    desk_empty_s: int = 30
+    desk_fade_s: int = 270  # fade length after desk_empty_s
+    desk_ramp_s: int = 60
+    beamer_bedtime: time = time(23, 30)
+    beamer_bedtime_brightness: int = 1
+    manual_max_h: float = 3.0
+    someone_home_h: float = 3.0  # away, but a person used a light: treat the flat as occupied this long
+    curve_scenes: frozenset[str] = frozenset()  # scenes whose lights follow the curve exactly
+    brightness_tolerance: int = 3
+    kelvin_tolerance: int = 150
+
+
+@dataclass(frozen=True)
+class LightState:
+    available: bool = True
+    on: bool = False
+    brightness: int | None = None  # percent 0-100
+    kelvin: int | None = None
+    dimmable: bool = True
+    color_temp: bool = True
+    min_kelvin: int = 2000
+    max_kelvin: int = 6500
+
+
+@dataclass(frozen=True)
+class Inputs:
+    """One snapshot of everything the engine reads."""
+
+    now: datetime  # timezone-aware, local
+    sun_elevation: float | None
+    sun_rising: bool
+    home: bool
+    focus: bool
+    beamer: bool
+    sunrise_full: time | None  # today's time of full bedroom brightness
+    lights: dict[str, LightState]
+    sensors: dict[str, float | bool | None] = field(default_factory=dict)  # motion/lux/presence by entity
+    foreign_changes: frozenset[str] = frozenset()  # lights changed by someone else since last tick
+    scene_changes: dict[str, str] = field(default_factory=dict)  # light -> scene that changed it
+
+
+@dataclass(frozen=True)
+class Look:
+    on: bool
+    brightness: int | None = None
+    kelvin: int | None = None
+    transition: float | None = None
+
+
+@dataclass(frozen=True)
+class Command:
+    entity_id: str
+    look: Look
+    reason: str
+    companions: tuple[str, ...] = ()
+
+
+@dataclass
+class RoomState:
+    manual_since: datetime | None = None
+    scene_since: datetime | None = None  # a scene set the look: dim/warm only until the next mode change
+    scene_base: dict[str, Look] = field(default_factory=dict)
+    auto_on: set[str] = field(default_factory=set)  # lights the controller switched on
+    # passage
+    last_motion: datetime | None = None
+    # desk
+    occupied: bool = False
+    occupied_since: datetime | None = None
+    empty_since: datetime | None = None
+    stored: dict[str, int] = field(default_factory=dict)  # brightness before the fade
+    ramp_from: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class EngineState:
+    """Memory carried from tick to tick (and stored across restarts)."""
+
+    mode: Mode = Mode.DAY
+    mode_since: datetime | None = None
+    away_since: datetime | None = None
+    someone_home_until: datetime | None = None  # the person is away, but someone else is clearly home
+    lux_low_since: datetime | None = None
+    lux_high_since: datetime | None = None
+    dull: bool = False
+    wake_date: str | None = None  # date the wake ramp ran (once per day)
+    wake_motion_date: str | None = None  # date the first-motion flat lights came on
+    rooms: dict[str, RoomState] = field(default_factory=dict)
+
+
+@dataclass
+class Result:
+    mode: Mode
+    kelvin: int
+    brightness_cap: int
+    commands: list[Command]
+    targets: dict[str, tuple[Look | None, str]]  # light -> (wanted look or None = not managed now, why)
+    next_tick_s: float
