@@ -88,7 +88,7 @@ Paste one JSON document. Entities are examples.
 
 | key | meaning |
 |---|---|
-| `on_in` | for `ambient` rooms: situations in which the light is switched on (`wake`, `dull`, `evening`, `desk_away`, `beamer_bedtime`) |
+| `on_in` | situations in which the light is switched on (`wake`, `dull`, `evening`, `desk_away`, `beamer_bedtime`). In `passage` rooms it holds the light on without a motion timeout (e.g. the hall in the evening) |
 | `follow_curve` | colour temperature follows the day curve (default `true`) |
 | `beamer_off` | switched off when the beamer starts |
 | `off_at` | switched off at this time every night |
@@ -107,7 +107,7 @@ Paste one JSON document. Entities are examples.
 | `away` | the person has been away for `away_delay_min` (unless someone else used a light) | everything off |
 | `wake` | from 30 min before the sunrise ramp until the Focus ends (at the latest 12:00) | bedroom ramp; first motion → `wake` lights |
 | `sleep` | Focus on | everything off; no motion or desk light after 21:00 |
-| `beamer` | the projector is `on` | `beamer_off` lights off, the rest only dimmed; never switches on (except `beamer_bedtime`) |
+| `beamer` | the projector is `on` | `beamer_off` lights off, the rest only dimmed; never switches on (except `beamer_bedtime`), desk lights included |
 | `wind_down` | 22:00 until the next morning | only dims to the curve's cap and warms |
 | `evening` | afternoon sun below 5° | `evening` lights on |
 | `dull` | daytime and the desk light sensor below `dull_lux` for 10 min | `dull` lights on |

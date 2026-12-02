@@ -150,12 +150,10 @@ def _desk_away(c_rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: En
             and inp.now - rs.empty_since >= timedelta(minutes=s.desk_away_delay_min))
 
 
-def _ambient(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
+def _active_triggers(ctx: Context) -> set[Trigger]:
     s, mode, now = ctx.s, ctx.mode, ctx.inp.now
-    out: dict[str, Target] = {}
-    today = now.date().isoformat()
     active: set[Trigger] = set()
-    if mode is Mode.WAKE and ctx.st.wake_motion_date == today:
+    if mode is Mode.WAKE and ctx.st.wake_motion_date == now.date().isoformat():
         active.add(Trigger.WAKE)
     if mode is Mode.DULL:
         active.add(Trigger.DULL)
@@ -165,6 +163,13 @@ def _ambient(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
         active.add(Trigger.DESK_AWAY)
     if mode is Mode.BEAMER and _t(now) >= s.beamer_bedtime:
         active.add(Trigger.BEAMER_BEDTIME)
+    return active
+
+
+def _ambient(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
+    s, mode, now = ctx.s, ctx.mode, ctx.inp.now
+    out: dict[str, Target] = {}
+    active = _active_triggers(ctx)
     for lc in room.lights:
         k = ctx.kelvin if lc.follow_curve else None
         if mode in (Mode.AWAY, Mode.SLEEP):
@@ -247,10 +252,16 @@ def _passage(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
     night = _between(t, s.night_start, s.night_end)
     out: dict[str, Target] = {}
     any_on = any(inp.lights.get(lc.entity_id, LightState()).on for lc in room.lights)
+    active = _active_triggers(ctx)
     for lc in room.lights:
         ls = inp.lights.get(lc.entity_id, LightState(available=False))
+        hit = sorted(t.value for t in active & lc.on_in)
         if ctx.mode is Mode.AWAY or (ctx.mode is Mode.SLEEP and not motion):
             out[lc.entity_id] = Target("off", None, ctx.mode.value)
+        elif hit and not blocked:
+            rs.auto_on.discard(lc.entity_id)  # held on by the mode, not by motion: no motion timeout
+            look = Look(True, min(_house_brightness(ctx) or 100, ctx.cap), ctx.kelvin if lc.follow_curve else None)
+            out[lc.entity_id] = Target("on", look, hit[0])
         elif motion and not any_on and not blocked and (lux is None or lux < s.passage_lux):
             if night:
                 look = Look(True, s.nightlight_brightness, s.nightlight_kelvin)
@@ -290,7 +301,8 @@ def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
     if ctx.mode in (Mode.AWAY, Mode.SLEEP):
         return {lc.entity_id: Target("off", None, ctx.mode.value) for lc in room.lights}
 
-    blocked = _between(t, time(0, 0), s.night_end) or (inp.focus and t >= s.focus_block_after)
+    blocked = (_between(t, time(0, 0), s.night_end) or (inp.focus and t >= s.focus_block_after)
+               or ctx.mode is Mode.BEAMER)
     if occupied:
         any_on = any(st.on for st in states.values())
         dark = lux is None or lux < s.desk_lux

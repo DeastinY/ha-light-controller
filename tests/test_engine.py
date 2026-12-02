@@ -267,3 +267,23 @@ def test_learning_needs_several_days():
     recs = [{"time": at(20, m), "light": "light.lamp", "kind": "human", "to": "on", "sim_on": False,
              "mode": "evening", "target": "adjust"} for m in (1, 2, 3, 4)]
     assert suggest(recs) == []
+
+
+def test_passage_held_on_in_the_evening_when_configured():
+    from engine.config import rooms_from_list as rfl
+
+    rooms = rfl([{"room_id": "entrance", "kind": "passage", "motion_sensor": "binary_sensor.motion", "lux_sensor": "sensor.lux",
+                  "lights": [{"entity_id": "light.hall", "on_in": ["evening"]}]}])
+    st = EngineState()
+    lights = {"light.hall": WHITE}
+    res = step(rooms, Settings(), CurveSettings(), Inputs(now=at(17), sun_elevation=-6, sun_rising=False, home=True, focus=False,
+               beamer=False, sunrise_full=None, lights=lights, sensors={"binary_sensor.motion": False, "sensor.lux": 3.0}), st)
+    assert res.commands and res.commands[0].look.on  # evening: on without motion, no timeout
+
+
+def test_desk_never_switches_on_during_the_beamer():
+    sim = Sim()
+    sim.sensors["sensor.desk_lux"] = 10.0
+    sim.sensors["binary_sensor.desk"] = True  # e.g. the cat
+    sim.tick(at(20), sun=-30, beamer=True)
+    assert not sim.lights["light.bar"].on
