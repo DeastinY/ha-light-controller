@@ -132,8 +132,8 @@ def _look(look: Look | None) -> str:
     return f" ({', '.join(bits)})" if bits else ""
 
 
-def target_text(why: str, look: Look | None = None) -> str:
-    """'kind: reason' from Result.targets -> a sentence."""
+def target_text(why: str, look: Look | None = None, on: bool | None = None) -> str:
+    """'kind: reason' from Result.targets -> a sentence. `on` = the light's current state, when known."""
     if why in ("-", ""):
         return "Not managed right now."
     if why == "manual":
@@ -143,6 +143,13 @@ def target_text(why: str, look: Look | None = None) -> str:
     if scene:
         reason = reason[7:-1]
         return f"A scene set this room, so it is not switched on or off; it is only dimmed and warmed (it would be: {reason})."
+    if kind == "adjust" and on is False:
+        if reason.startswith("desk"):
+            return "Off: the desk is empty or bright enough." if reason != "desk: blocked" else \
+                "Off: at night or in Sleep Focus the desk light is not switched on."
+        if reason.startswith("on after"):
+            return f"Off; switched on {reason[9:]} after you sit down."
+        return "Off, and nothing in this mode switches it on."
     if kind == "adjust":
         base = {
             "desk: bright enough": "The desk is bright enough; nothing to switch.",
@@ -167,7 +174,8 @@ def target_text(why: str, look: Look | None = None) -> str:
             "no motion": "Off: no motion in the hall for a while.", "desk empty": "Off: the desk has been empty for 5 min.",
             "desk fade": "Off: the desk has been empty for a while.",
             "back at the desk / bright again": "Off again: you're back at the desk or it's bright again.",
-        }.get(reason, f"Off ({reason}).")
+        }.get(reason) or (f"Off for the night: it switches off at {reason[10:]} and stays off until noon."
+                          if reason.startswith("off after") else f"Off ({reason}).")
     if kind == "on":
         if reason in TRIGGER_TEXT:
             return f"On{_look(look)} because {TRIGGER_TEXT[reason]}."
@@ -178,7 +186,8 @@ def target_text(why: str, look: Look | None = None) -> str:
 
 def override_text(rec: dict, name: str, who: str | None = None) -> str:
     """A journal override record -> 'A scene switched off Kitchen. The controller wanted ...'."""
-    actor = {"scene": "A scene", "automation": "Another automation"}.get(rec.get("kind"), who or "Someone")
+    actor = {"scene": f"The scene {rec['scene']}" if rec.get("scene") else "A scene",
+             "automation": "Another automation"}.get(rec.get("kind"), who or "Someone")
     if rec.get("to") == "on":
         b = rec.get("brightness_to")
         what = f"switched on {name}" + (f" at {b} %" if b is not None and rec.get("brightness_from") is None else "")

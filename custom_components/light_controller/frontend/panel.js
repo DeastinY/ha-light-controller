@@ -290,7 +290,24 @@ class LightControllerPanel extends HTMLElement {
   _feedList(jr) {
     let items = [];
     if (this._feed !== "controller") {
-      items = items.concat(jr.overrides.filter((o) => o.kind !== "automation").map((o) => ({ t: o.time, cls: o.kind === "scene" ? "k-scene" : "k-human", text: o.text, room: o.room })));
+      // one line per scene press / per person and minute, instead of one per light
+      const groups = new Map();
+      for (const o of jr.overrides) {
+        if (o.kind === "automation") continue;
+        const k = `${o.kind}|${o.scene || o.who || ""}|${o.to}|${o.time.slice(0, 16)}`;
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(o);
+      }
+      items = items.concat([...groups.values()].map((g) => {
+        const o = g[0];
+        if (g.length === 1) return { t: o.time, cls: o.kind === "scene" ? "k-scene" : "k-human", text: o.text };
+        const names = [...new Set(g.map((x) => x.name))];
+        const actor = o.kind === "scene" ? (o.scene ? `The scene ${o.scene}` : "A scene") : (o.who || "Someone");
+        const verb = g.every((x) => x.to === "off") ? "switched off" : g.every((x) => x.to === "on" && !x.sim_on) ? "switched on" : "changed";
+        const then = o.kind === "scene" ? "These rooms now only get dimmed and warmed until the mode changes."
+          : "These rooms are hands off until the mode changes (at most 3 h).";
+        return { t: o.time, cls: o.kind === "scene" ? "k-scene" : "k-human", text: `${actor} ${verb} ${names.length} lights: ${names.join(", ")}. ${then}` };
+      }));
     }
     if (this._feed !== "people") {
       // collapse a fade/ramp (many steps of one light) into one line

@@ -439,7 +439,9 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
             st.someone_home_until = now + hold
 
     mode = flat_mode(rooms, s, inp, st)
-    if mode is not st.mode:
+    if st.mode_since is None:  # first tick after a start
+        st.mode, st.mode_since = mode, now
+    elif mode is not st.mode:
         st.mode, st.mode_since = mode, now
         for rs in st.rooms.values():
             rs.manual_since = rs.scene_since = None

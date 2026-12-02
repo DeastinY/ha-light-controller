@@ -78,6 +78,7 @@ class Controller:
         self._own_contexts: deque[str] = deque(maxlen=500)
         self._own_until: dict[str, datetime] = {}
         self._scene_contexts: dict[str, datetime] = {}
+        self._scene_names: dict[str, str] = {}
         self._foreign: set[str] = set()
         self._pending: list[dict] = []  # overrides waiting for the next tick (needs the targets of the last one)
         self.journal = Journal(hass)
@@ -157,9 +158,17 @@ class Controller:
     def _on_call_service(self, event: Event) -> None:
         if event.data.get("domain") == "scene":
             now = dt_util.utcnow()
+            ids = (event.data.get("service_data") or {}).get(ATTR_ENTITY_ID) or []
             self._scene_contexts[event.context.id] = now
+            self._scene_names[event.context.id] = ", ".join(
+                self._name(e) for e in ([ids] if isinstance(ids, str) else ids)) or "a scene"
             for k in [k for k, t in self._scene_contexts.items() if now - t > timedelta(seconds=30)]:
                 del self._scene_contexts[k]
+                self._scene_names.pop(k, None)
+
+    def _name(self, eid: str) -> str:
+        st = self.hass.states.get(eid)
+        return st.name if st is not None else eid
 
     @callback
     def _on_state(self, event: Event) -> None:
@@ -197,6 +206,7 @@ class Controller:
             "time": dt_util.now().isoformat(timespec="seconds"), "light": eid, "room": self.room_of[eid], "kind": kind,
             "to": "on" if n.on else "off", "sim_on": o.on, "brightness_from": o.brightness, "brightness_to": n.brightness,
             "kelvin_from": o.kelvin, "kelvin_to": n.kelvin, "user": ctx.user_id, "live": self.live.get(self.room_of[eid], False),
+            "scene": (self._scene_names.get(ctx.id) or self._scene_names.get(ctx.parent_id or "")) if scene else None,
         })
 
     def _schedule_soon(self) -> None:

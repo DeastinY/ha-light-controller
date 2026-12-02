@@ -4,6 +4,7 @@ light_controller/overview                    the current mode with its reasoning
 light_controller/journal   {hours}           mode changes, decisions and people's changes, each with a sentence
 light_controller/learning  {days}            suggestions with evidence, plus statistics of people's changes
 light_controller/suggestion {key, action}    accept | dismiss | restore a suggestion (accept edits the room config)
+light_controller/import_overrides {records}  add past overrides (e.g. from tools/replay.py) to the journal, then relearn
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ ORDER = ["away", "wake", "sleep", "beamer", "wind_down", "evening", "dull", "day
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
-    for fn in (ws_overview, ws_journal, ws_learning, ws_suggestion):
+    for fn in (ws_overview, ws_journal, ws_learning, ws_suggestion, ws_import):
         websocket_api.async_register_command(hass, fn)
 
 
@@ -78,11 +79,12 @@ def ws_overview(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
             look, why = res.targets.get(lc.entity_id, (None, "-")) if res else (None, "-")
             a = st.attributes if st else {}
             b = a.get("brightness")
+            is_on = st.state == "on" if st is not None and st.state in ("on", "off") else None
             lights.append({
                 "entity_id": lc.entity_id, "name": _name(hass, lc.entity_id),
                 "state": st.state if st else "missing", "brightness": round(b / 2.55) if b is not None else None,
                 "kelvin": a.get("color_temp_kelvin"), "rgb": a.get("rgb_color"),
-                "why": why, "text": target_text(why, look), "kind": why.partition(":")[0],
+                "why": why, "text": target_text(why, look, is_on), "kind": why.partition(":")[0],
                 "on_in": sorted(t.value for t in lc.on_in), "self_managed": lc.self_managed,
                 "follow_curve": lc.follow_curve, "beamer_off": lc.beamer_off,
             })
@@ -226,3 +228,45 @@ def ws_suggestion(hass: HomeAssistant, connection: websocket_api.ActiveConnectio
     c.apply_config(config)
     c._schedule_soon()
     connection.send_result(msg["id"], {"ok": True})
+
+
+RECORD = vol.Schema({
+    vol.Required("time"): str, vol.Required("light"): str, vol.Required("kind"): vol.In(["human", "scene", "automation"]),
+    vol.Required("to"): vol.In(["on", "off"]), vol.Required("sim_on"): vol.Coerce(bool), vol.Required("mode"): str,
+    vol.Required("target"): str, vol.Optional("why"): str, vol.Optional("scene"): vol.Any(str, None),
+}, extra=vol.REMOVE_EXTRA)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/import_overrides", vol.Required("records"): [dict]})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_import(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    entry = _entry(hass)
+    if entry is None:
+        connection.send_error(msg["id"], "not_ready", "Light Controller is not running")
+        return
+    c = entry.runtime_data
+    added = 0
+    for raw in msg["records"]:
+        try:
+            r = RECORD(raw)
+            dt_util.parse_datetime(r["time"], raise_on_error=True)
+        except (vol.Invalid, ValueError) as err:
+            connection.send_error(msg["id"], "invalid_record", f"{raw}: {err}")
+            return
+        if r["light"] not in c.room_of:
+            continue
+        r.update(room=c.room_of[r["light"]], imported=True, user=None, live=False)
+        c.journal._buf["overrides"].append(json.dumps(r))
+        added += 1
+
+    def sort_file() -> None:  # keep the journal in time order after an import of older records
+        c.journal._flush()
+        p = c.journal.path("overrides")
+        lines = [ln for ln in p.read_text().splitlines() if ln]
+        lines.sort(key=lambda ln: dt_util.parse_datetime(json.loads(ln)["time"]))
+        p.write_text("\n".join(lines) + "\n")
+
+    await hass.async_add_executor_job(sort_file)
+    await c.journal.async_learn()
+    connection.send_result(msg["id"], {"added": added, "suggestions": len(c.journal.suggestions)})
