@@ -7,8 +7,9 @@ import json
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_CONFIG, PLATFORMS
+from .const import CONF_CONFIG, DOMAIN, PLATFORMS
 from .controller import Controller
+from .http import JournalView
 
 type LightControllerConfigEntry = ConfigEntry[Controller]
 
@@ -19,6 +20,9 @@ def entry_config(entry: ConfigEntry) -> dict:
 
 async def async_setup_entry(hass: HomeAssistant, entry: LightControllerConfigEntry) -> bool:
     controller = Controller(hass, entry_config(entry))
+    if not hass.data.get(f"{DOMAIN}_http"):
+        hass.http.register_view(JournalView(hass))
+        hass.data[f"{DOMAIN}_http"] = True
     entry.runtime_data = controller
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await controller.async_start()

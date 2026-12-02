@@ -89,6 +89,7 @@ def main() -> None:
     ap.add_argument("--day", action="append")
     ap.add_argument("--events", action="store_true")
     ap.add_argument("--light", action="append")
+    ap.add_argument("--overrides", help="write every change a person made (with mode and engine target) to this CSV")
     args = ap.parse_args()
 
     cfg = json.loads(Path(args.rooms).read_text())
@@ -121,6 +122,12 @@ def main() -> None:
     stats = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0, 0, 0]))  # day -> light -> [real_on_s, sim_on_s, real_sw, sim_sw]
     modes = defaultdict(list)
     log = defaultdict(list)
+    overrides: list[dict] = []
+    prev_targets: dict = {}
+    seen: set = set()
+    sens: dict = {}
+    self_managed = {lc.entity_id for r in rooms for lc in r.lights if lc.self_managed}
+    desk_lux = next((r.lux_sensor for r in rooms if r.kind.value == "desk"), None)
     next_s = 60.0
     prev_t = now
     while now < end:
@@ -162,6 +169,14 @@ def main() -> None:
                     kind = k
                     break
             if kind in ("human", "scene"):  # automation changes and attribute-only changes are ignored
+                look, why = prev_targets.get(e, (None, "-"))
+                rec_key = (now.replace(microsecond=0), e)
+                if e not in self_managed and rec_key not in seen:
+                    seen.add(rec_key)
+                    overrides.append({"time": now.isoformat(timespec="seconds"), "light": e, "kind": kind,
+                                      "to": "on" if new.on else "off", "sim_on": int(sim[e].on),
+                                      "mode": st.mode.value, "target": why.split(":")[0],
+                                      "lux": sens.get(desk_lux) if desk_lux else ""})
                 if new.on != sim[e].on or kind == "scene":
                     sim[e] = new
                     foreign.add(e)
@@ -196,6 +211,7 @@ def main() -> None:
             sunrise_full=sunrise, lights=dict(sim), sensors=sens, foreign_changes=frozenset(foreign), scene_changes=scenes)
         res = step(rooms, s, cs, inputs, st)
         next_s = res.next_tick_s
+        prev_targets = res.targets
         dkey = now.date().isoformat()
         if not modes[dkey] or modes[dkey][-1][1] != res.mode.value:
             modes[dkey].append((now, res.mode.value))
@@ -212,6 +228,14 @@ def main() -> None:
                 log[dkey].append(f"{now:%H:%M:%S}  engine     {c.entity_id} -> {'on' if lk.on else 'off'}"
                                  f"{f' {lk.brightness}%' if lk.brightness is not None else ''}"
                                  f"{f' {lk.kelvin}K' if lk.kelvin is not None else ''}  [{c.reason}]")
+
+    if args.overrides:
+        import csv
+        with open(args.overrides, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(overrides[0].keys()) if overrides else ["time"])
+            w.writeheader()
+            w.writerows(overrides)
+        print("overrides:", len(overrides), "->", args.overrides)
 
     for day in sorted(stats):
         if args.day and day not in args.day:

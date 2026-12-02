@@ -245,3 +245,25 @@ def test_desk_off_after_five_minutes():
     sim.tick(at(16, 15, ), sun=1)
     sim.tick(at(16, 15) + timedelta(seconds=30), sun=1)
     assert not sim.lights["light.bar"].on
+
+
+# ----------------------------------------------------------------------------- learning
+
+def test_learning_suggests_dropping_a_trigger_people_keep_undoing():
+    from engine.learn import suggest
+
+    recs = [{"time": at(8, 10, day=d), "light": "light.lamp", "kind": "human", "to": "off", "sim_on": True,
+             "mode": "dull", "target": "on"} for d in (1, 2, 3, 4)]
+    recs.append({"time": at(8, 10, day=5), "light": "light.lamp", "kind": "human", "to": "on", "sim_on": False,
+                 "mode": "dull", "target": "on"})
+    out = suggest(recs)
+    assert [s.key for s in out] == ["drop:light.lamp:dull"]
+    assert out[0].votes == 4 and out[0].against == 1
+
+
+def test_learning_needs_several_days():
+    from engine.learn import suggest
+
+    recs = [{"time": at(20, m), "light": "light.lamp", "kind": "human", "to": "on", "sim_on": False,
+             "mode": "evening", "target": "adjust"} for m in (1, 2, 3, 4)]
+    assert suggest(recs) == []

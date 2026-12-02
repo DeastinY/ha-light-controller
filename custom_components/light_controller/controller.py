@@ -24,6 +24,7 @@ from .engine.config import rooms_from_list, sensor_entities
 from .engine.curve import CurveSettings
 from .engine.engine import step
 from .engine.model import Command, EngineState, Inputs, LightState, Result, RoomConfig, Settings
+from .journal import Journal
 
 _LOGGER = logging.getLogger(__name__)
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
@@ -74,12 +75,15 @@ class Controller:
         self.state = EngineState()
         self.live: dict[str, bool] = {r.room_id: False for r in self.rooms}
         self.room_of = {lc.entity_id: r.room_id for r in self.rooms for lc in r.lights}
+        self.self_managed = {lc.entity_id for r in self.rooms for lc in r.lights if lc.self_managed}
         self.last: Result | None = None
         self.decisions: dict[str, deque[str]] = {r.room_id: deque(maxlen=25) for r in self.rooms}
         self._own_contexts: deque[str] = deque(maxlen=500)
         self._own_until: dict[str, datetime] = {}
         self._scene_contexts: dict[str, datetime] = {}
         self._foreign: set[str] = set()
+        self._pending: list[dict] = []  # overrides waiting for the next tick (needs the targets of the last one)
+        self.journal = Journal(hass)
         self._scenes: dict[str, str] = {}
         self._unsubs: list[CALLBACK_TYPE] = []
         self._timer: CALLBACK_TYPE | None = None
@@ -98,9 +102,11 @@ class Controller:
     async def async_start(self) -> None:
         self._unsubs.append(async_track_state_change_event(self.hass, self.watched, self._on_state))
         self._unsubs.append(self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._on_call_service))
+        await self.journal.async_start()
         self._tick()
 
     async def async_stop(self) -> None:
+        await self.journal.async_stop()
         for u in self._unsubs:
             u()
         self._unsubs.clear()
@@ -151,6 +157,14 @@ class Controller:
         self._foreign.add(eid)
         if scene:
             self._scenes[eid] = "scene"
+        if eid in self.self_managed:
+            return
+        kind = "scene" if scene else "automation" if automation else "human"
+        self._pending.append({
+            "time": dt_util.now().isoformat(timespec="seconds"), "light": eid, "room": self.room_of[eid], "kind": kind,
+            "to": "on" if n.on else "off", "sim_on": o.on, "brightness_from": o.brightness, "brightness_to": n.brightness,
+            "kelvin_from": o.kelvin, "kelvin_to": n.kelvin, "user": ctx.user_id, "live": self.live.get(self.room_of[eid], False),
+        })
 
     def _schedule_soon(self) -> None:
         if self._soon is None:
@@ -223,16 +237,37 @@ class Controller:
             _LOGGER.exception("light controller step failed")
             self._timer = async_call_later(self.hass, 60, self._timer_cb)
             return
+        prev = self.last
         self.last = res
         stamp = dt_util.now().strftime("%H:%M:%S")
+        for rec in self._pending:
+            look, why = (prev.targets.get(rec["light"], (None, "-")) if prev else (None, "-"))
+            rec.update(mode=prev.mode.value if prev else res.mode.value, target=why.split(":")[0], why=why,
+                       curve_kelvin=res.kelvin, curve_cap=res.brightness_cap, inputs=self._snapshot())
+            self.journal.override(rec)
+        self._pending.clear()
         for c in res.commands:
             room = self.room_of[c.entity_id]
             live = self.live.get(room, False)
             self.decisions[room].appendleft(f"{stamp} {'' if live else '(shadow) '}{_describe(c)}")
+            self.journal.decision({"time": dt_util.now().isoformat(timespec="seconds"), "light": c.entity_id, "room": room,
+                                   "live": live, "on": c.look.on, "brightness": c.look.brightness, "kelvin": c.look.kelvin,
+                                   "reason": c.reason, "mode": res.mode.value})
             if live:
                 self._send(c)
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
         self._timer = async_call_later(self.hass, res.next_tick_s, self._timer_cb)
+
+    def _snapshot(self) -> dict[str, Any]:
+        """The inputs worth keeping next to an override (for learning thresholds later)."""
+        i = self.inputs
+        sun = self.hass.states.get(i.get("sun", "sun.sun"))
+        snap: dict[str, Any] = {"sun_elevation": sun.attributes.get("elevation") if sun else None,
+                                "home": self._value(i.get("person")), "focus": self._value(i.get("focus")),
+                                "beamer": self._value(i.get("beamer"))}
+        for e in sensor_entities(self.rooms):
+            snap[e] = self._value(e)
+        return snap
 
     def _send(self, c: Command) -> None:
         ctx = Context()

@@ -61,3 +61,41 @@ async def test_shadow_then_live(hass: HomeAssistant, freezer) -> None:
 async def test_unload(hass: HomeAssistant) -> None:
     entry = await _setup(hass)
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_manual_change_is_journaled(hass: HomeAssistant, freezer) -> None:
+    from homeassistant.core import Context
+
+    freezer.move_to("2026-12-02 19:00:00+01:00")
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    events = []
+    hass.bus.async_listen("light_controller_override", lambda e: events.append(e.data))
+    entry = await _setup(hass)
+    hass.states.async_set("light.lamp", "on", {**LIGHT, "brightness": 128, "color_temp_kelvin": 2700},
+                          context=Context(user_id="someone"))
+    await hass.async_block_till_done()
+    freezer.tick(2)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert events and events[0]["light"] == "light.lamp" and events[0]["kind"] == "human"
+    assert events[0]["mode"] == "evening" and events[0]["target"] == "on"
+    status = hass.states.get("sensor.light_controller_living_room_status")
+    assert status.state == "manual"
+    assert hass.states.get("sensor.light_controller_suggestions") is not None
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_journal_endpoint(hass: HomeAssistant, hass_client) -> None:
+    from homeassistant.core import Context
+
+    entry = await _setup(hass)
+    hass.states.async_set("light.lamp", "on", {**LIGHT, "brightness": 128}, context=Context(user_id="someone"))
+    await hass.async_block_till_done()
+    await hass.async_add_executor_job(entry.runtime_data.journal._flush)
+    entry.runtime_data._tick()
+    client = await hass_client()
+    resp = await client.get("/api/light_controller/journal/overrides?days=0")
+    assert resp.status == 200
+    assert "light.lamp" in await resp.text()
+    assert (await client.get("/api/light_controller/journal/secrets")).status == 404
+    await hass.config_entries.async_unload(entry.entry_id)

@@ -17,7 +17,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LightControllerConfigEnt
                             async_add_entities: AddConfigEntryEntitiesCallback) -> None:
     c = entry.runtime_data
     async_add_entities([ModeSensor(c, entry.entry_id), CurveSensor(c, entry.entry_id, "kelvin"),
-                        CurveSensor(c, entry.entry_id, "brightness")]
+                        CurveSensor(c, entry.entry_id, "brightness"), SuggestionsSensor(c, entry.entry_id)]
                        + [RoomSensor(c, entry.entry_id, r.room_id, r.name) for r in c.rooms])
 
 
@@ -119,4 +119,27 @@ class RoomSensor(_Base):
             "auto_on": sorted(rs.auto_on) if rs else [],
             "targets": targets,
             "decisions": list(self.c.decisions[self.room_id]),
+        }
+
+
+class SuggestionsSensor(_Base):
+    """What the overrides of the last 30 days suggest changing. Recomputed nightly."""
+
+    _attr_icon = "mdi:school-outline"
+
+    def __init__(self, c: Controller, entry_id: str) -> None:
+        super().__init__(c, entry_id)
+        self._attr_unique_id = f"{entry_id}_suggestions"
+        self._attr_name = "Suggestions"
+
+    @property
+    def native_value(self) -> int:
+        return len(self.c.journal.suggestions)
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {
+            "suggestions": [{"key": s.key, "text": s.text, "confidence": round(s.confidence, 2), "votes": s.votes,
+                             "against": s.against, "days": s.days} for s in self.c.journal.suggestions],
+            "overrides_since_start": self.c.journal.override_count,
         }

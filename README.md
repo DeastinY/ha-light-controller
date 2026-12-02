@@ -25,6 +25,26 @@ current state get a command.
   what it would do (room status sensor, `decisions` attribute) and switches nothing. Run it next to your
   existing automations, compare, then switch rooms over one at a time.
 
+## Journal and learning
+
+Every change someone makes to a managed light (by hand, through a scene, or by another automation in a live
+room) is an *override*. Each override is written to `<config>/light_controller/overrides.jsonl` together
+with the mode, what the engine wanted for that light at that moment, the curve values and the inputs. It
+is also fired as a `light_controller_override` event. Every decision goes to `decisions.jsonl`, marked
+live or shadow. Files are kept for 60 days. Download them with a token from
+`GET /api/light_controller/journal/<overrides|decisions>?days=30`.
+
+Every night at 03:15 the last 30 days of overrides are scored, and the results appear on
+`sensor.light_controller_suggestions`:
+
+- *drop a trigger:* a light the engine keeps switching on in a mode is switched off again by hand on
+  several days;
+- *add a trigger:* a light people keep switching on themselves in a mode where the engine leaves it off.
+
+Suggestions need at least 3 votes on 2 different days and 60 % agreement. Nothing is changed
+automatically. Lights that something else also drives (a device timer, a companion app) can be marked
+`"self_managed": true`, so their changes are not counted as votes.
+
 ## Install
 
 HACS → three dots → *Custom repositories* → add this repository as an *Integration*, install, restart
@@ -74,6 +94,7 @@ Paste one JSON document. Entities are examples.
 | `off_at` | switched off at this time every night |
 | `on_delay_s` | `desk` rooms: switched on this many seconds after sitting down |
 | `companions` | entities switched on together with the light (e.g. WLED segments) |
+| `self_managed` | something else also drives this light; its changes are not overrides |
 
 `settings` and `curve` override any field of `Settings` and `CurveSettings` in
 [`engine/model.py`](custom_components/light_controller/engine/model.py) and
@@ -100,6 +121,7 @@ The engine (`custom_components/light_controller/engine/`) is pure Python without
 uvx pytest tests                      # engine tests
 HA_URL=https://ha.example python tools/fetch_history.py local/rooms.json 14   # history into local/ (git-ignored)
 python tools/replay.py local/rooms.json local/history-*.json --events --day 2026-11-30
+python tools/replay.py local/rooms.json local/history-*.json --overrides local/overrides.csv && python tools/learn.py local/overrides.csv
 ```
 
 `local/site.json` holds `latitude`, `longitude` and `time_zone` (the recorder does not keep the sun elevation). `replay.py` runs recorded days through the engine as if it had replaced your automations. Changes people

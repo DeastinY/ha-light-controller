@@ -24,6 +24,7 @@ def light_from_dict(d: dict[str, Any]) -> LightConfig:
         off_at=_time(d.get("off_at")),
         on_delay_s=int(d.get("on_delay_s", 0)),
         companions=tuple(d.get("companions", [])),
+        self_managed=d.get("self_managed", False),
     )
 
 

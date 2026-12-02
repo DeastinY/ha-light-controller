@@ -440,9 +440,10 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
                 st.wake_motion_date = today
 
     # foreign changes: scene -> stays automatic, anything else -> room hands off
+    self_managed = {lc.entity_id for r in rooms for lc in r.lights if lc.self_managed}
     for e in inp.foreign_changes:
         r = by_light.get(e)
-        if r is None:
+        if r is None or e in self_managed:
             continue
         rs = st.rooms[r.room_id]
         rs.auto_on.discard(e)

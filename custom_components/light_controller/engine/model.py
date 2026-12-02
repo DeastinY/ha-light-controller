@@ -44,6 +44,7 @@ class LightConfig:
     off_at: time | None = None  # switched off at this time every night (Twinkly)
     on_delay_s: int = 0  # desk: switched on this long after sitting down (Donut)
     companions: tuple[str, ...] = ()  # entities switched on together with it (WLED segments)
+    self_managed: bool = False  # something else also drives it (own timer, app): its changes are not overrides
 
 
 @dataclass(frozen=True)
