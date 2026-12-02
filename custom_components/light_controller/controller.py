@@ -103,7 +103,25 @@ class Controller:
         self._unsubs.append(async_track_state_change_event(self.hass, self.watched, self._on_state))
         self._unsubs.append(self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._on_call_service))
         await self.journal.async_start()
+        self._seed()
         self._tick()
+
+    def _seed(self) -> None:
+        """After a restart, take 'away since' and 'desk empty since' from the entities instead of starting at zero."""
+        from .engine.model import RoomKind, RoomState
+
+        person = self.hass.states.get(self.inputs.get("person") or "")
+        if person is not None and person.state not in ("home", "unavailable", "unknown"):
+            self.state.away_since = dt_util.as_local(person.last_changed)
+        for r in self.rooms:
+            if r.kind is RoomKind.DESK and r.presence_sensor:
+                ps = self.hass.states.get(r.presence_sensor)
+                if ps is None or ps.state not in ("on", "off"):
+                    continue
+                rs = self.state.rooms.setdefault(r.room_id, RoomState())
+                rs.occupied = ps.state == "on"
+                since = dt_util.as_local(ps.last_changed)
+                rs.occupied_since, rs.empty_since = (since, None) if rs.occupied else (None, since)
 
     async def async_stop(self) -> None:
         await self.journal.async_stop()
