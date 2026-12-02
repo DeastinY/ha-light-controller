@@ -25,6 +25,16 @@ current state get a command.
   what it would do (room status sensor, `decisions` attribute) and switches nothing. Run it next to your
   existing automations, compare, then switch rooms over one at a time.
 
+## The Lights panel
+
+The integration adds a **Lights** entry to the sidebar with three tabs:
+
+- **Right now**: the current mode in one sentence, the list of questions the controller asked to pick it (first “yes” wins), and every room and light with what the controller wants and why, in plain words. Each room shows whether it is automatic, hands off (someone changed it by hand) or following a scene, and can be switched between live and shadow mode.
+- **What happened**: a timeline of the modes, with the controller's changes and the changes people and scenes made per room (hover for the reason), plus an activity feed.
+- **What it learned**: how learning works, statistics of the changes people made, and each suggestion with its evidence (which days, which time of day, every change it is based on). Accepting a suggestion edits the room configuration; dismissing hides it.
+
+The panel uses the websocket commands `light_controller/overview`, `light_controller/journal`, `light_controller/learning` and `light_controller/suggestion` (admin only).
+
 ## Journal and learning
 
 Every change someone makes to a managed light (by hand, through a scene, or by another automation in a live

@@ -12,7 +12,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uvx ruff check .
       - run: uvx pytest tests --ignore=tests/ha
-      - run: uv run --no-project --python 3.14 --with pytest-homeassistant-custom-component --with pytest-freezer pytest tests/ha
+      - run: uv run --no-project --python 3.14 --with pytest-homeassistant-custom-component --with pytest-freezer --with home-assistant-frontend pytest tests/ha
   hassfest:
     runs-on: ubuntu-latest
     steps:

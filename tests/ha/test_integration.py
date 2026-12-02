@@ -99,3 +99,22 @@ async def test_journal_endpoint(hass: HomeAssistant, hass_client) -> None:
     assert "light.lamp" in await resp.text()
     assert (await client.get("/api/light_controller/journal/secrets")).status == 404
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_panel_websocket_overview_journal_and_learning(hass, hass_ws_client):
+    entry = await _setup(hass)
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "light_controller/overview"})
+    ov = (await client.receive_json())["result"]
+    assert ov["mode"] and ov["ladder"] and sum(r["hit"] for r in ov["ladder"]) == 1
+    assert {r["room_id"] for r in ov["rooms"]} and all(lt["text"] for r in ov["rooms"] for lt in r["lights"])
+    assert all(r["live_entity"].startswith("switch.light_controller_") for r in ov["rooms"])
+    await client.send_json({"id": 2, "type": "light_controller/journal", "hours": 24})
+    jr = (await client.receive_json())["result"]
+    assert jr["modes"] and jr["modes"][0]["why"]
+    await client.send_json({"id": 3, "type": "light_controller/learning"})
+    ln = (await client.receive_json())["result"]
+    assert isinstance(ln["total"], int) and isinstance(ln["suggestions"], list)
+    assert "light-controller" in hass.data["frontend_panels"]
+    await hass.config_entries.async_unload(entry.entry_id)
+    assert "light-controller" not in hass.data["frontend_panels"]

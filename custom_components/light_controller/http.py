@@ -1,4 +1,4 @@
-"""GET /api/light_controller/journal/<overrides|decisions>?days=N  (needs a HA token): the journal as JSON lines."""
+"""GET /api/light_controller/journal/<overrides|decisions|modes>?days=N  (needs a HA token): the journal as JSON lines."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ class JournalView(HomeAssistantView):
         self.hass = hass
 
     async def get(self, request: web.Request, name: str) -> web.Response:
-        if name not in ("overrides", "decisions"):
+        if name not in ("overrides", "decisions", "modes"):
             return web.Response(status=404)
         entries = self.hass.config_entries.async_entries(DOMAIN)
         if not entries or not hasattr(entries[0], "runtime_data"):

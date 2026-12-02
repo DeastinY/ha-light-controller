@@ -1,0 +1,501 @@
+// Light Controller panel: what the controller does, why, and what it learned. No build step, no dependencies.
+
+const MODE_ORDER = ["day", "dull", "evening", "wind_down", "beamer", "sleep", "wake", "away"]; // colour slots, fixed
+const PAL_LIGHT = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+const PAL_DARK = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
+const MODE_ICON = {
+  away: "mdi:home-export-outline", wake: "mdi:weather-sunset-up", sleep: "mdi:sleep", beamer: "mdi:projector",
+  wind_down: "mdi:weather-night", evening: "mdi:weather-sunset-down", dull: "mdi:weather-cloudy", day: "mdi:white-balance-sunny",
+};
+const STATUS = {
+  auto: ["Automatic", "The controller looks after this room."],
+  manual: ["Hands off", "Someone changed a light by hand. The controller leaves the room alone until the mode changes (at most 3 h)."],
+  scene: ["Scene", "A scene set the look. The controller keeps it, and only dims and warms it as the day goes on, until the mode changes."],
+};
+const RANGES = [["24 h", 24], ["3 days", 72], ["7 days", 168]];
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const hm = (d) => (d ? new Date(d).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
+const day = (d) => new Date(d).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+const ago = (d) => {
+  const m = Math.round((Date.now() - new Date(d)) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.floor(m / 60)} h ${m % 60} min ago` : day(d);
+};
+
+function kelvinColor(k) {
+  const stops = [[1800, [255, 147, 41]], [2700, [255, 190, 120]], [3500, [255, 219, 172]], [4500, [255, 239, 220]], [5500, [255, 250, 244]], [6500, [232, 240, 255]]];
+  if (!k) return "rgb(255,214,160)";
+  if (k <= stops[0][0]) return `rgb(${stops[0][1]})`;
+  for (let i = 1; i < stops.length; i++) {
+    if (k <= stops[i][0]) {
+      const [k0, a] = stops[i - 1], [k1, b] = stops[i], t = (k - k0) / (k1 - k0);
+      return `rgb(${a.map((v, j) => Math.round(v + (b[j] - v) * t))})`;
+    }
+  }
+  return `rgb(${stops.at(-1)[1]})`;
+}
+
+class LightControllerPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._range = 24;
+    this._feed = "all";
+    this._tab = "now";
+    this._ov = null;
+    this._jr = null;
+    this._ln = null;
+    this._err = null;
+    this._open = new Set();
+  }
+
+  set hass(h) {
+    const first = !this._hass;
+    this._hass = h;
+    if (first) this._load(true);
+  }
+  set narrow(v) { this._narrow = v; }
+  set panel(p) { this._panel = p; }
+
+  connectedCallback() {
+    this._timer = setInterval(() => this._load(false), 15000);
+    if (!this._wired) { this.shadowRoot.addEventListener("click", (e) => this._click(e)); this._wired = true; }
+    this._resize = () => this._render();
+    window.addEventListener("resize", this._resize);
+  }
+  disconnectedCallback() {
+    clearInterval(this._timer);
+    window.removeEventListener("resize", this._resize);
+  }
+
+  get _dark() { return !!this._hass?.themes?.darkMode; }
+  _color(mode) {
+    const i = MODE_ORDER.indexOf(mode);
+    return (this._dark ? PAL_DARK : PAL_LIGHT)[i < 0 ? 0 : i];
+  }
+
+  async _load(all) {
+    if (!this._hass) return;
+    try {
+      this._ov = await this._hass.callWS({ type: "light_controller/overview" });
+      if (all || !this._jr || Date.now() - (this._jrAt || 0) > 60000) {
+        this._jr = await this._hass.callWS({ type: "light_controller/journal", hours: this._range });
+        this._jrAt = Date.now();
+      }
+      if (all || !this._ln || Date.now() - (this._lnAt || 0) > 300000) {
+        this._ln = await this._hass.callWS({ type: "light_controller/learning", days: 30 });
+        this._lnAt = Date.now();
+      }
+      this._err = null;
+    } catch (e) {
+      this._err = e.message || String(e);
+    }
+    this._render();
+  }
+
+  async _click(e) {
+    const t = e.target.closest("[data-act]");
+    if (!t) return;
+    const act = t.dataset.act;
+    if (act === "tab") { this._tab = t.dataset.v; this._render(); }
+    else if (act === "range") { this._range = +t.dataset.v; this._jr = null; this._load(false); }
+    else if (act === "feed") { this._feed = t.dataset.v; this._render(); }
+    else if (act === "toggle") { this._open.has(t.dataset.v) ? this._open.delete(t.dataset.v) : this._open.add(t.dataset.v); this._render(); }
+    else if (act === "live") {
+      await this._hass.callService("switch", t.dataset.on === "1" ? "turn_off" : "turn_on", { entity_id: t.dataset.v });
+      setTimeout(() => this._load(false), 600);
+    } else if (act === "sugg") {
+      t.disabled = true;
+      try {
+        await this._hass.callWS({ type: "light_controller/suggestion", key: t.dataset.v, action: t.dataset.a });
+      } catch (err) { this._err = err.message || String(err); }
+      this._ln = null;
+      this._load(true);
+    }
+  }
+
+  // ------------------------------------------------------------------ rendering
+
+  _render() {
+    const ov = this._ov;
+    const body = !ov
+      ? `<div class="card pad">${this._err ? `Could not reach the Light Controller: ${esc(this._err)}` : "Loading…"}</div>`
+      : this._tab === "now" ? this._now(ov) : this._tab === "history" ? this._history(ov) : this._learning();
+    const tabs = [["now", "Right now"], ["history", "What happened"], ["learning", "What it learned"]]
+      .map(([k, l]) => `<button class="tab ${this._tab === k ? "on" : ""}" data-act="tab" data-v="${k}">${l}</button>`).join("");
+    this.shadowRoot.innerHTML = `<style>${CSS}</style>
+      <div class="top"><ha-menu-button></ha-menu-button><h1>Lights</h1><nav>${tabs}</nav></div>
+      ${this._err && ov ? `<div class="err">${esc(this._err)}</div>` : ""}
+      <main>${body}</main>`;
+    const mb = this.shadowRoot.querySelector("ha-menu-button");
+    if (mb) { mb.hass = this._hass; mb.narrow = this._narrow; }
+    this._wireTips();
+  }
+
+  _now(ov) {
+    const col = this._color(ov.mode);
+    const shadow = ov.rooms.filter((r) => !r.live).length;
+    const hero = `<section class="card hero" style="--mode:${col}">
+      <div class="badge"><ha-icon icon="${MODE_ICON[ov.mode] || "mdi:lightbulb"}"></ha-icon></div>
+      <div class="grow">
+        <div class="eyebrow">The flat is in</div>
+        <div class="mode">${esc(ov.mode_title)} <span class="since">since ${hm(ov.mode_since)}</span></div>
+        <p>${esc(ov.mode_does)}</p>
+        ${shadow ? `<p class="note">${shadow} room${shadow > 1 ? "s are" : " is"} in <b>shadow mode</b>: the controller only shows what it would do there.</p>` : ""}
+      </div>
+      <div class="curve" title="Lights that follow the day use this colour and stay below this brightness">
+        <div class="swatch" style="background:${kelvinColor(ov.curve.kelvin)}"></div>
+        <div><b>${ov.curve.kelvin ?? "–"} K</b><br><span class="muted">max ${ov.curve.cap ?? "–"} %</span></div>
+      </div>
+    </section>`;
+    const ladder = `<section class="card pad">
+      <h2>How the mode was chosen</h2>
+      <p class="muted">The controller asks these questions from top to bottom. The first “yes” wins; everything below it is not looked at.</p>
+      <ol class="ladder">${ov.ladder.map((r) => `
+        <li class="${r.hit ? "hit" : r.checked ? "no" : "skip"}" style="--mode:${this._color(r.mode)}">
+          <span class="dot"></span>
+          <span class="q">${esc(r.title)}?</span>
+          <span class="ans">${r.hit ? "Yes" : r.checked ? "No" : "–"}</span>
+          <span class="why">${esc(r.text)}</span>
+        </li>`).join("")}</ol>
+    </section>`;
+    const rooms = `<div class="rooms">${ov.rooms.map((r) => this._room(r)).join("")}</div>`;
+    return hero + `<div class="cols">${ladder}<div>${this._legendModes(ov)}</div></div>` + `<h2 class="sec">Rooms</h2>` + rooms;
+  }
+
+  _legendModes(ov) {
+    return `<section class="card pad"><h2>The modes</h2><ul class="modes">${ov.modes.map((m) => `
+      <li class="${m.mode === ov.mode ? "cur" : ""}"><span class="chip" style="--mode:${this._color(m.mode)}"><ha-icon icon="${MODE_ICON[m.mode]}"></ha-icon>${esc(m.title)}</span>
+      <span class="muted">${esc(m.does)}</span></li>`).join("")}</ul></section>`;
+  }
+
+  _room(r) {
+    const [label, explain] = STATUS[r.status];
+    const extra = r.status === "manual" ? ` Back to automatic at ${hm(r.manual_until)} or when the mode changes.` : r.status === "scene" ? ` Since ${hm(r.scene_since)}.` : "";
+    return `<section class="card room">
+      <header>
+        <h3>${esc(r.name)}</h3>
+        <span class="status s-${r.status}" title="${esc(explain + extra)}">${label}</span>
+        ${r.live_entity ? `<button class="live ${r.live ? "on" : ""}" data-act="live" data-v="${r.live_entity}" data-on="${r.live ? 1 : 0}"
+          title="${r.live ? "Live: the controller switches these lights. Click for shadow mode." : "Shadow mode: only shows what it would do. Click to go live."}">${r.live ? "Live" : "Shadow"}</button>` : ""}
+      </header>
+      ${r.status !== "auto" ? `<p class="small">${esc(explain + extra)}</p>` : ""}
+      <ul class="lights">${r.lights.map((l) => this._light(l)).join("")}</ul>
+    </section>`;
+  }
+
+  _light(l) {
+    const on = l.state === "on";
+    const glow = on ? kelvinColor(l.kelvin) : "transparent";
+    const op = on ? 0.35 + 0.65 * ((l.brightness ?? 100) / 100) : 1;
+    const state = l.state === "unavailable" || l.state === "missing" ? "offline" : on ? `on${l.brightness != null ? ` · ${l.brightness} %` : ""}${l.kelvin ? ` · ${l.kelvin} K` : ""}` : "off";
+    const chips = [
+      ...l.on_in.map((t) => `<span class="mini">on: ${esc(t.replace("_", " "))}</span>`),
+      l.beamer_off ? `<span class="mini">off for projector</span>` : "",
+      l.self_managed ? `<span class="mini" title="Something else also switches it (its own app or timer); those changes are not counted as votes">self-managed</span>` : "",
+    ].join("");
+    return `<li>
+      <span class="bulb ${on ? "lit" : ""} ${state === "offline" ? "gone" : ""}" style="--glow:${glow};opacity:${op}"></span>
+      <div class="grow"><div class="ln"><b>${esc(l.name)}</b> <span class="muted">${state}</span></div>
+      <div class="small">${esc(l.text)}</div>${chips ? `<div>${chips}</div>` : ""}</div>
+    </li>`;
+  }
+
+  // ------------------------------------------------------------------ history
+
+  _history(ov) {
+    const jr = this._jr;
+    const ranges = RANGES.map(([l, h]) => `<button class="pill ${this._range === h ? "on" : ""}" data-act="range" data-v="${h}">${l}</button>`).join("");
+    if (!jr) return `<section class="card pad"><div class="row">${ranges}</div>Loading…</section>`;
+    const feedBtns = [["all", "Everything"], ["people", "People & scenes"], ["controller", "Controller"]]
+      .map(([k, l]) => `<button class="pill ${this._feed === k ? "on" : ""}" data-act="feed" data-v="${k}">${l}</button>`).join("");
+    return `<section class="card pad">
+        <div class="row"><h2>Timeline</h2><span class="grow"></span>${ranges}</div>
+        <p class="muted">The coloured band shows the mode. Below it, each room: <span class="key k-ctl"></span> the controller changed a light,
+          <span class="key k-human"></span> a person changed one, <span class="key k-scene"></span> a scene did. Hover for details.</p>
+        ${this._timeline(ov, jr)}
+      </section>
+      <section class="card pad">
+        <div class="row"><h2>Activity</h2><span class="grow"></span>${feedBtns}</div>
+        ${this._feedList(jr)}
+      </section>`;
+  }
+
+  _timeline(ov, jr) {
+    const W = Math.max(640, Math.min(1400, (this.clientWidth || 1000) - 72));
+    const L = 96, R = 12, top = 20, band = 30, rowH = 26;
+    const end = Date.now(), start = end - this._range * 3600e3;
+    const x = (t) => L + ((new Date(t) - start) / (end - start)) * (W - L - R);
+    const rooms = ov.rooms;
+    const H = top + band + 10 + rooms.length * rowH + 22;
+    // mode segments
+    const ms = jr.modes.map((m) => ({ ...m, t: +new Date(m.time) })).sort((a, b) => a.t - b.t);
+    const segs = [];
+    let cur = null;
+    for (const m of ms) {
+      if (m.t <= start) { cur = m; continue; }
+      if (!cur) cur = { mode: m.from || ov.mode, title: m.from ? (ov.modes.find((x) => x.mode === m.from) || {}).title : ov.mode_title, t: start };
+      segs.push([cur, Math.max(cur.t, start), m.t]);
+      cur = m;
+    }
+    if (!cur) cur = { mode: ov.mode, title: ov.mode_title, t: start };
+    segs.push([cur, Math.max(cur.t, start), end]);
+    let svg = "";
+    // ticks
+    const stepH = this._range <= 24 ? 3 : this._range <= 72 ? 12 : 24;
+    const t0 = new Date(start); t0.setMinutes(0, 0, 0);
+    for (let t = +t0; t <= end; t += 3600e3) {
+      const d = new Date(t);
+      if (d.getHours() % stepH) continue;
+      const X = x(t);
+      if (X < L) continue;
+      svg += `<line class="grid" x1="${X}" x2="${X}" y1="${top}" y2="${H - 18}"/>
+        <text class="axis" x="${X}" y="${H - 4}" text-anchor="middle">${stepH >= 24 || d.getHours() === 0 ? day(d) : `${String(d.getHours()).padStart(2, "0")}:00`}</text>`;
+    }
+    svg += `<text class="lbl" x="${L - 8}" y="${top + band / 2 + 4}" text-anchor="end">Mode</text>`;
+    for (const [m, a, b] of segs) {
+      const X0 = x(a), X1 = x(b), w = Math.max(0, X1 - X0 - 2);
+      const tip = `${m.title || m.mode}: ${hm(a)}–${hm(b)}${m.why ? ` — ${m.why}` : ""}`;
+      svg += `<g class="tip" data-tip="${esc(tip)}"><rect x="${X0 + 1}" y="${top}" width="${w}" height="${band}" rx="4" fill="${this._color(m.mode)}"/>
+        ${w > 64 ? `<text class="seg" x="${X0 + 8}" y="${top + band / 2 + 4}">${esc(m.title || m.mode)}</text>` : ""}</g>`;
+    }
+    rooms.forEach((r, i) => {
+      const Y = top + band + 10 + i * rowH + rowH / 2;
+      svg += `<text class="lbl" x="${L - 8}" y="${Y + 4}" text-anchor="end">${esc(r.name)}</text>
+        <line class="rowline" x1="${L}" x2="${W - R}" y1="${Y}" y2="${Y}"/>`;
+      // controller decisions: thin ticks, grouped per minute so a fade does not paint a solid bar
+      const seen = new Set();
+      for (const d of jr.decisions) {
+        if (d.room !== r.room_id) continue;
+        const k = d.time.slice(0, 16);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const same = jr.decisions.filter((e) => e.room === r.room_id && e.time.slice(0, 16) === k);
+        const tip = `${hm(d.time)} · controller${d.live ? "" : " (shadow, nothing switched)"}: ` + same.slice(0, 4).map((e) => `${e.name} ${e.on ? "on" : "off"} — ${e.text}`).join("; ") + (same.length > 4 ? ` (+${same.length - 4})` : "");
+        svg += `<g class="tip" data-tip="${esc(tip)}"><rect x="${x(d.time) - 4}" y="${Y - 10}" width="8" height="20" fill="transparent"/>
+          <line class="ctl ${d.live ? "" : "shadow"}" x1="${x(d.time)}" x2="${x(d.time)}" y1="${Y - 7}" y2="${Y + 7}"/></g>`;
+      }
+      for (const o of jr.overrides) {
+        if (o.room !== r.room_id || o.kind === "automation") continue;
+        const tip = `${hm(o.time)} · ${o.text}`;
+        svg += `<g class="tip" data-tip="${esc(tip)}"><circle class="hit" cx="${x(o.time)}" cy="${Y}" r="9"/>
+          ${o.kind === "scene" ? `<rect class="k-scene" x="${x(o.time) - 5}" y="${Y - 5}" width="10" height="10" transform="rotate(45 ${x(o.time)} ${Y})"/>`
+            : `<circle class="k-human" cx="${x(o.time)}" cy="${Y}" r="5"/>`}</g>`;
+      }
+    });
+    svg += `<line class="nowline" x1="${x(end)}" x2="${x(end)}" y1="${top - 6}" y2="${H - 18}"/>`;
+    return `<div class="tlwrap"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Timeline of modes and light changes">${svg}</svg><div class="tooltip" hidden></div></div>`;
+  }
+
+  _feedList(jr) {
+    let items = [];
+    if (this._feed !== "controller") {
+      items = items.concat(jr.overrides.filter((o) => o.kind !== "automation").map((o) => ({ t: o.time, cls: o.kind === "scene" ? "k-scene" : "k-human", text: o.text, room: o.room })));
+    }
+    if (this._feed !== "people") {
+      // collapse a fade/ramp (many steps of one light) into one line
+      const groups = new Map();
+      for (const d of jr.decisions) {
+        const k = `${d.light}|${d.reason}|${d.time.slice(0, 15)}`;
+        if (!groups.has(k)) groups.set(k, { ...d, n: 0 });
+        groups.get(k).n++;
+      }
+      items = items.concat([...groups.values()].map((d) => ({
+        t: d.time, cls: "k-ctl", room: d.room,
+        text: `${d.live ? "" : "(shadow) "}${d.name}: ${d.on ? "on" : "off"}${d.brightness != null && d.on ? ` ${d.brightness} %` : ""} — ${d.text}${d.n > 1 ? ` (${d.n} steps)` : ""}`,
+      })));
+    }
+    if (this._feed === "all" || this._feed === "controller") {
+      items = items.concat(jr.modes.filter((m) => new Date(m.time) > Date.now() - this._range * 3600e3).map((m) => ({
+        t: m.time, cls: "k-mode", mode: m.mode, text: `Mode → ${m.title}. ${m.why || ""}`,
+      })));
+    }
+    items.sort((a, b) => new Date(b.t) - new Date(a.t));
+    if (!items.length) return `<p class="muted">Nothing yet in this period. The journal starts when the controller is installed.</p>`;
+    let lastDay = "";
+    return `<ul class="feed">${items.slice(0, 300).map((i) => {
+      const d = day(i.t), head = d !== lastDay ? `<li class="dayhead">${d}</li>` : "";
+      lastDay = d;
+      return `${head}<li><span class="time">${hm(i.t)}</span><span class="key ${i.cls}" ${i.mode ? `style="background:${this._color(i.mode)}"` : ""}></span><span>${esc(i.text)}</span></li>`;
+    }).join("")}</ul>`;
+  }
+
+  // ------------------------------------------------------------------ learning
+
+  _learning() {
+    const ln = this._ln;
+    if (!ln) return `<section class="card pad">Loading…</section>`;
+    const how = `<section class="card pad how">
+      <h2>How it learns</h2>
+      <ol class="steps">
+        <li><b>It watches.</b> Every time a person or a scene changes a light, it notes what the controller wanted at that moment, the mode, the time and the light level.</li>
+        <li><b>It counts.</b> Each night it looks at the last ${ln.days} days. A light that keeps getting switched off right after the controller switched it on, or that people keep switching on themselves, becomes a suggestion: at least 3 times, on 2 different days, and more often for than against.</li>
+        <li><b>You decide.</b> Nothing changes until you accept a suggestion. Accepting changes when that light comes on; dismissing hides it.</li>
+      </ol></section>`;
+    const maxRoom = Math.max(1, ...Object.values(ln.by_room));
+    const stats = `<section class="card pad">
+      <h2>Changes by people in the last ${ln.days} days</h2>
+      <div class="kpis"><div><b>${ln.total}</b><span>changes</span></div><div><b>${ln.by_kind.human || 0}</b><span>by hand</span></div>
+        <div><b>${ln.by_kind.scene || 0}</b><span>by scenes</span></div><div><b>${ln.suggestions.filter((s) => !s.dismissed).length}</b><span>suggestions</span></div></div>
+      <h3>By room</h3>
+      <ul class="bars">${Object.entries(ln.by_room).sort((a, b) => b[1] - a[1]).map(([k, v]) => `
+        <li class="tip" data-tip="${esc(`${ln.rooms[k] || k}: ${v} changes`)}"><span class="bl">${esc(ln.rooms[k] || k)}</span><span class="bar"><span style="width:${(v / maxRoom) * 100}%"></span></span><span class="bv">${v}</span></li>`).join("") || `<li class="muted">No changes recorded yet.</li>`}</ul>
+      <h3>By mode</h3>
+      <div class="chips">${Object.entries(ln.by_mode).sort((a, b) => b[1] - a[1]).map(([m, v]) => `<span class="chip" style="--mode:${this._color(m)}">${esc(ln.modes[m] || m)} <b>${v}</b></span>`).join("") || `<span class="muted">–</span>`}</div>
+    </section>`;
+    const open = ln.suggestions.filter((s) => !s.dismissed), hidden = ln.suggestions.filter((s) => s.dismissed);
+    const sugg = `<h2 class="sec">Suggestions</h2>${open.length ? open.map((s) => this._sugg(s, ln)).join("") : `<section class="card pad muted">No suggestions right now. They appear once the same correction happens on several days.</section>`}
+      ${hidden.length ? `<details class="card pad"><summary>${hidden.length} dismissed</summary>${hidden.map((s) => `<div class="row"><span class="grow">${esc(s.title)}</span><button class="pill" data-act="sugg" data-a="restore" data-v="${esc(s.key)}">Show again</button></div>`).join("")}</details>` : ""}`;
+    const applied = ln.applied.length ? `<section class="card pad"><h2>Already learned</h2><ul class="feed">${ln.applied.slice().reverse().map((a) => `
+      <li><span class="time">${day(a.time)}</span><span class="key k-ok"></span><span>${esc(a.name)}: ${a.kind === "drop_trigger" ? "no longer switched on" : "now switched on"} for “${esc((a.trigger || "").replace("_", " "))}” (based on ${a.votes} changes)</span></li>`).join("")}</ul></section>` : "";
+    return how + `<div class="cols">${stats}<div>${sugg}${applied}</div></div>`;
+  }
+
+  _sugg(s, ln) {
+    const pct = Math.round(s.confidence * 100);
+    // 30-day strip: one cell per day, filled when a supporting change happened that day
+    const days = [];
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    for (let i = ln.days - 1; i >= 0; i--) days.push(new Date(+today - i * 86400e3));
+    const per = {};
+    s.evidence.forEach((e) => { const k = new Date(e.time).toDateString(); per[k] = (per[k] || 0) + 1; });
+    const strip = days.map((d) => { const n = per[d.toDateString()] || 0; return `<span class="cell ${n ? "f" : ""} tip" data-tip="${esc(`${day(d)}: ${n || "no"} change${n === 1 ? "" : "s"}`)}"></span>`; }).join("");
+    const hours = Array(24).fill(0);
+    s.evidence.forEach((e) => hours[new Date(e.time).getHours()]++);
+    const hmax = Math.max(1, ...hours);
+    const hist = hours.map((n, h) => `<span class="hb tip" data-tip="${String(h).padStart(2, "0")}:00 – ${n} change${n === 1 ? "" : "s"}" style="height:${4 + (n / hmax) * 28}px;${n ? "" : "opacity:.25"}"></span>`).join("");
+    const k = `ev:${s.key}`;
+    return `<section class="card pad sugg">
+      <div class="row"><span class="chip" style="--mode:${this._color(s.mode)}">${esc(s.mode_title)}</span><h3 class="grow">${esc(s.title)}</h3></div>
+      <p>${s.votes} times on ${s.days} different days${s.against ? `, while ${s.against} time${s.against > 1 ? "s" : ""} people agreed with the controller` : ""}.</p>
+      <div class="conf"><span class="bar"><span style="width:${pct}%"></span></span><span class="small">${pct} % of the related changes point this way</span></div>
+      <div class="evid"><div><div class="small muted">Last ${ln.days} days</div><div class="strip">${strip}</div></div>
+        <div><div class="small muted">Time of day</div><div class="hist">${hist}</div><div class="haxis"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div></div></div>
+      <button class="link" data-act="toggle" data-v="${esc(k)}">${this._open.has(k) ? "Hide" : "Show"} the ${s.evidence.length} changes</button>
+      ${this._open.has(k) ? `<ul class="feed">${s.evidence.slice().reverse().map((e) => `<li><span class="time">${day(e.time)} ${hm(e.time)}</span><span class="key ${e.kind === "scene" ? "k-scene" : "k-human"}"></span><span>${esc(e.who)} switched it ${e.to}</span></li>`).join("")}</ul>` : ""}
+      <p class="q">${esc(s.question)}</p>
+      <div class="row">${s.actionable ? `<button class="primary" data-act="sugg" data-a="accept" data-v="${esc(s.key)}">Yes, change it</button>` : ""}
+        <button class="pill" data-act="sugg" data-a="dismiss" data-v="${esc(s.key)}">${s.actionable ? "No, keep it" : "Hide"}</button></div>
+    </section>`;
+  }
+
+  _wireTips() {
+    const root = this.shadowRoot;
+    root.querySelectorAll(".tip").forEach((el) => {
+      el.addEventListener("mouseenter", (e) => this._tip(e, el.dataset.tip));
+      el.addEventListener("mousemove", (e) => this._tip(e, el.dataset.tip));
+      el.addEventListener("mouseleave", () => { const t = root.querySelector(".gtip"); if (t) t.hidden = true; });
+    });
+  }
+  _tip(e, text) {
+    let t = this.shadowRoot.querySelector(".gtip");
+    if (!t) { t = document.createElement("div"); t.className = "gtip"; this.shadowRoot.appendChild(t); }
+    t.textContent = text;
+    t.hidden = false;
+    const w = Math.min(360, window.innerWidth - 24);
+    t.style.maxWidth = `${w}px`;
+    t.style.left = `${Math.min(e.clientX + 14, window.innerWidth - w - 12)}px`;
+    t.style.top = `${e.clientY + 16}px`;
+  }
+}
+
+const CSS = `
+:host{display:block;min-height:100vh;background:var(--primary-background-color);color:var(--primary-text-color);font-family:var(--paper-font-body1_-_font-family,system-ui,sans-serif);--r:12px}
+.top{display:flex;align-items:center;gap:12px;padding:8px 16px;background:var(--app-header-background-color,var(--primary-color));color:var(--app-header-text-color,#fff);position:sticky;top:0;z-index:2;flex-wrap:wrap}
+.top h1{font-size:20px;font-weight:500;margin:0 12px 0 0}
+nav{display:flex;gap:4px}
+.tab{background:transparent;border:0;color:inherit;opacity:.75;padding:10px 12px;font:inherit;cursor:pointer;border-bottom:2px solid transparent}
+.tab.on{opacity:1;border-bottom-color:currentColor}
+main{padding:16px;max-width:1400px;margin:0 auto}
+.err{background:var(--error-color,#db4437);color:#fff;padding:8px 16px}
+.card{background:var(--card-background-color);border-radius:var(--ha-card-border-radius,var(--r));box-shadow:var(--ha-card-box-shadow,none);border:1px solid var(--divider-color);margin-bottom:16px}
+.pad{padding:16px}
+h2{font-size:17px;font-weight:600;margin:0 0 6px}h2.sec{margin:20px 4px 10px}h3{font-size:15px;margin:0}
+p{margin:6px 0;line-height:1.45}
+.muted{color:var(--secondary-text-color)}.small{font-size:13px;color:var(--secondary-text-color);line-height:1.4}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.grow{flex:1;min-width:0}
+.cols{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px}.cols>*{min-width:0}
+@media (max-width:900px){.cols{grid-template-columns:1fr}}
+.hero{display:flex;gap:16px;align-items:center;padding:20px;border-left:6px solid var(--mode)}
+.badge{width:56px;height:56px;border-radius:50%;background:var(--mode);display:grid;place-items:center;color:#fff;flex:none}
+.badge ha-icon{--mdc-icon-size:30px}
+.eyebrow{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--secondary-text-color)}
+.mode{font-size:28px;font-weight:600}.since{font-size:14px;font-weight:400;color:var(--secondary-text-color)}
+.note{font-size:13px;background:var(--secondary-background-color);padding:6px 10px;border-radius:8px;display:inline-block}
+.curve{display:flex;gap:10px;align-items:center;font-size:14px}
+.swatch{width:40px;height:40px;border-radius:50%;border:1px solid var(--divider-color);box-shadow:0 0 18px 2px rgba(255,200,120,.35)}
+.ladder{list-style:none;padding:0;margin:10px 0 0}
+.ladder li{display:grid;grid-template-columns:14px 110px 40px 1fr;gap:8px;align-items:baseline;padding:7px 8px;border-radius:8px}
+.ladder li .dot{width:10px;height:10px;border-radius:50%;background:var(--mode);align-self:center}
+.ladder li.no{opacity:.75}.ladder li.skip{opacity:.4}
+.ladder li.hit{background:var(--secondary-background-color);outline:2px solid var(--mode)}
+.ladder .q{font-weight:600}.ladder .ans{font-weight:600}.ladder li.hit .ans{color:var(--primary-text-color)}
+.ladder .why{font-size:13px;color:var(--secondary-text-color)}
+.modes{list-style:none;padding:0;margin:8px 0 0;display:grid;gap:8px}
+.modes li{display:grid;grid-template-columns:130px 1fr;gap:10px;align-items:baseline;font-size:13px}
+.modes li.cur .chip{outline:2px solid var(--primary-text-color)}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:3px 10px 3px 6px;border-radius:999px;font-size:13px;background:color-mix(in srgb,var(--mode) 18%,transparent);border:1px solid var(--mode);white-space:nowrap}
+.chip ha-icon{--mdc-icon-size:16px;color:var(--mode)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.rooms{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
+.room{padding:14px 16px;margin:0}
+.room header{display:flex;align-items:center;gap:8px;margin-bottom:6px}.room header h3{flex:1;font-size:16px}
+.status{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid var(--divider-color);cursor:help}
+.status.s-manual{border-color:var(--warning-color,#fbb315)}.status.s-scene{border-color:var(--info-color,#338ced)}
+.status::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:var(--success-color,#0aac23)}
+.status.s-manual::before{background:var(--warning-color,#fbb315)}.status.s-scene::before{background:var(--info-color,#338ced)}
+.live{font:inherit;font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--divider-color);background:transparent;color:var(--secondary-text-color);cursor:pointer}
+.live.on{background:var(--primary-color);border-color:var(--primary-color);color:var(--text-primary-color,#fff)}
+.lights{list-style:none;padding:0;margin:0}
+.lights li{display:flex;gap:12px;padding:8px 0;border-top:1px solid var(--divider-color)}
+.lights li:first-child{border-top:0}
+.ln{font-size:14px}
+.bulb{width:18px;height:18px;border-radius:50%;flex:none;margin-top:2px;border:2px solid var(--divider-color);background:var(--glow)}
+.bulb.lit{border-color:transparent;box-shadow:0 0 10px 2px var(--glow)}
+.bulb.gone{border-style:dashed}
+.mini{display:inline-block;font-size:11px;padding:1px 7px;margin:4px 4px 0 0;border-radius:999px;background:var(--secondary-background-color);color:var(--secondary-text-color)}
+.pill{font:inherit;font-size:13px;padding:5px 12px;border-radius:999px;border:1px solid var(--divider-color);background:transparent;color:var(--primary-text-color);cursor:pointer}
+.pill.on{background:var(--primary-color);border-color:var(--primary-color);color:var(--text-primary-color,#fff)}
+.primary{font:inherit;font-size:14px;padding:7px 16px;border-radius:999px;border:0;background:var(--primary-color);color:var(--text-primary-color,#fff);cursor:pointer}
+.link{font:inherit;font-size:13px;background:none;border:0;color:var(--primary-color);cursor:pointer;padding:4px 0}
+.tlwrap{position:relative;overflow-x:auto;margin-top:8px}
+svg text{font-family:inherit}
+.grid{stroke:var(--divider-color);stroke-width:1}.rowline{stroke:var(--divider-color);stroke-dasharray:2 4}
+.axis{font-size:11px;fill:var(--secondary-text-color)}.lbl{font-size:12px;fill:var(--primary-text-color)}
+.seg{font-size:12px;fill:#fff;font-weight:600;pointer-events:none}
+.ctl{stroke:var(--secondary-text-color);stroke-width:2;stroke-linecap:round}.ctl.shadow{stroke-dasharray:2 2;opacity:.6}
+circle.hit{fill:transparent}
+.k-human{fill:var(--primary-text-color);stroke:var(--card-background-color);stroke-width:2}
+rect.k-scene{fill:var(--card-background-color);stroke:var(--primary-text-color);stroke-width:2}
+.nowline{stroke:var(--primary-text-color);stroke-width:1.5;stroke-dasharray:3 3}
+.key{display:inline-block;width:10px;height:10px;margin:0 2px;vertical-align:-1px;flex:none}
+span.key.k-ctl{width:3px;height:12px;background:var(--secondary-text-color);border-radius:2px}
+span.key.k-human{border-radius:50%;background:var(--primary-text-color)}
+span.key.k-scene{border:2px solid var(--primary-text-color);transform:rotate(45deg);width:7px;height:7px}
+span.key.k-mode{border-radius:3px}span.key.k-ok{border-radius:50%;background:var(--success-color,#0aac23)}
+.feed{list-style:none;padding:0;margin:8px 0 0;font-size:14px}
+.feed li{display:flex;gap:10px;align-items:baseline;padding:5px 0;border-top:1px solid var(--divider-color)}
+.feed li.dayhead{border:0;padding-top:12px;font-weight:600;font-size:13px;color:var(--secondary-text-color)}
+.feed .time{font-variant-numeric:tabular-nums;color:var(--secondary-text-color);min-width:48px}
+.steps{margin:8px 0 0;padding-left:20px;line-height:1.5}.steps li{margin-bottom:6px}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0 14px}
+.kpis div{background:var(--secondary-background-color);border-radius:10px;padding:10px;text-align:center}
+.kpis b{display:block;font-size:24px}.kpis span{font-size:12px;color:var(--secondary-text-color)}
+.bars{list-style:none;padding:0;margin:6px 0 14px}
+.bars li{display:grid;grid-template-columns:110px 1fr 36px;gap:8px;align-items:center;font-size:13px;padding:3px 0}
+.bar{display:block;height:10px;background:var(--secondary-background-color);border-radius:4px;overflow:hidden}
+.bar>span{display:block;height:100%;background:var(--primary-color);border-radius:0 4px 4px 0}
+.bv{text-align:right;font-variant-numeric:tabular-nums}
+.sugg h3{font-size:15px}.sugg .q{font-weight:600;margin-top:12px}
+.conf{display:grid;grid-template-columns:160px 1fr;gap:10px;align-items:center;margin:8px 0}
+.evid{display:flex;gap:24px;flex-wrap:wrap;margin:10px 0 4px}
+.strip{display:flex;gap:2px;margin-top:4px}
+.cell{width:9px;height:18px;border-radius:2px;background:var(--secondary-background-color)}.cell.f{background:var(--primary-color)}
+.hist{display:flex;gap:2px;align-items:flex-end;height:34px;margin-top:4px}
+.hb{width:7px;background:var(--primary-color);border-radius:2px 2px 0 0}
+.haxis{display:flex;justify-content:space-between;font-size:10px;color:var(--secondary-text-color);width:216px}
+details summary{cursor:pointer}
+.gtip{position:fixed;z-index:10;background:var(--card-background-color);color:var(--primary-text-color);border:1px solid var(--divider-color);box-shadow:0 4px 16px rgba(0,0,0,.25);border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.4;pointer-events:none}
+`;
+
+customElements.define("light-controller-panel", LightControllerPanel);

@@ -27,7 +27,7 @@ class Journal:
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self.dir = Path(hass.config.path(DOMAIN))
-        self._buf: dict[str, list[str]] = {"overrides": [], "decisions": []}
+        self._buf: dict[str, list[str]] = {"overrides": [], "decisions": [], "modes": []}
         self._unsubs: list[CALLBACK_TYPE] = []
         self.suggestions: list[Suggestion] = []
         self.override_count = 0
@@ -53,6 +53,10 @@ class Journal:
         self._buf["overrides"].append(json.dumps(rec, default=str))
         self.override_count += 1
         self.hass.bus.async_fire(f"{DOMAIN}_override", {k: v for k, v in rec.items() if k != "inputs"})
+
+    @callback
+    def mode(self, rec: dict[str, Any]) -> None:
+        self._buf["modes"].append(json.dumps(rec, default=str))
 
     @callback
     def decision(self, rec: dict[str, Any]) -> None:

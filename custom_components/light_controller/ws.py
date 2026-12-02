@@ -1,0 +1,228 @@
+"""Websocket commands for the panel: what the controller is doing and why, its journal, and learning.
+
+light_controller/overview                    the current mode with its reasoning, every room and light with a sentence
+light_controller/journal   {hours}           mode changes, decisions and people's changes, each with a sentence
+light_controller/learning  {days}            suggestions with evidence, plus statistics of people's changes
+light_controller/suggestion {key, action}    accept | dismiss | restore a suggestion (accept edits the room config)
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from datetime import timedelta
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.components import websocket_api
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+
+from .const import CONF_CONFIG, DOMAIN
+from .engine.explain import MODE_INFO, TRIGGER_TEXT, override_text, target_text
+from .engine.learn import apply
+
+ORDER = ["away", "wake", "sleep", "beamer", "wind_down", "evening", "dull", "day"]
+
+
+@callback
+def async_register(hass: HomeAssistant) -> None:
+    for fn in (ws_overview, ws_journal, ws_learning, ws_suggestion):
+        websocket_api.async_register_command(hass, fn)
+
+
+def _entry(hass: HomeAssistant):
+    for e in hass.config_entries.async_entries(DOMAIN):
+        if getattr(e, "runtime_data", None) is not None:
+            return e
+    return None
+
+
+def _name(hass: HomeAssistant, eid: str) -> str:
+    st = hass.states.get(eid)
+    return st.name if st is not None else eid.split(".", 1)[-1].replace("_", " ")
+
+
+async def _users(hass: HomeAssistant, ids: set[str | None]) -> dict[str, str]:
+    out = {}
+    for uid in ids:
+        if uid:
+            u = await hass.auth.async_get_user(uid)
+            out[uid] = u.name if u and u.name else "Someone"
+    return out
+
+
+def _iso(d) -> str | None:
+    return d.isoformat() if d else None
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/overview"})
+@callback
+def ws_overview(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    entry = _entry(hass)
+    if entry is None:
+        connection.send_error(msg["id"], "not_ready", "Light Controller is not running")
+        return
+    c = entry.runtime_data
+    reg = er.async_get(hass)
+    res = c.last
+    rooms = []
+    for r in c.rooms:
+        rs = c.state.rooms.get(r.room_id)
+        manual_since = rs.manual_since if rs else None
+        status = "manual" if manual_since else "scene" if rs and rs.scene_since else "auto"
+        lights = []
+        for lc in r.lights:
+            st = hass.states.get(lc.entity_id)
+            look, why = res.targets.get(lc.entity_id, (None, "-")) if res else (None, "-")
+            a = st.attributes if st else {}
+            b = a.get("brightness")
+            lights.append({
+                "entity_id": lc.entity_id, "name": _name(hass, lc.entity_id),
+                "state": st.state if st else "missing", "brightness": round(b / 2.55) if b is not None else None,
+                "kelvin": a.get("color_temp_kelvin"), "rgb": a.get("rgb_color"),
+                "why": why, "text": target_text(why, look), "kind": why.partition(":")[0],
+                "on_in": sorted(t.value for t in lc.on_in), "self_managed": lc.self_managed,
+                "follow_curve": lc.follow_curve, "beamer_off": lc.beamer_off,
+            })
+        rooms.append({
+            "room_id": r.room_id, "name": r.name, "kind": r.kind.value, "live": c.live.get(r.room_id, False),
+            "live_entity": reg.async_get_entity_id("switch", DOMAIN, f"{entry.entry_id}_live_{r.room_id}"),
+            "status": status, "manual_since": _iso(manual_since),
+            "manual_until": _iso(manual_since + timedelta(hours=c.settings.manual_max_h)) if manual_since else None,
+            "scene_since": _iso(rs.scene_since if rs else None), "lights": lights,
+        })
+    mode = res.mode.value if res else None
+    connection.send_result(msg["id"], {
+        "now": dt_util.now().isoformat(), "mode": mode, "mode_title": MODE_INFO.get(mode or "", ("", ""))[0],
+        "mode_does": MODE_INFO.get(mode or "", ("", ""))[1], "mode_since": _iso(c.state.mode_since),
+        "modes": [{"mode": m, "title": MODE_INFO[m][0], "does": MODE_INFO[m][1]} for m in ORDER],
+        "ladder": c.ladder, "person": c.person_name,
+        "curve": {"kelvin": res.kelvin if res else None, "cap": res.brightness_cap if res else None},
+        "triggers": TRIGGER_TEXT, "rooms": rooms,
+    })
+
+
+def _read(c, name: str, hours: float) -> list[dict]:
+    c.journal._flush()
+    out = c.journal.read(name, max(1, int(hours // 24) + 1))
+    cutoff = dt_util.now() - timedelta(hours=hours)
+    return [r for r in out if r["time"] >= cutoff]
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/journal", vol.Optional("hours", default=24): vol.Coerce(float)})
+@websocket_api.async_response
+async def ws_journal(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    entry = _entry(hass)
+    if entry is None:
+        connection.send_error(msg["id"], "not_ready", "Light Controller is not running")
+        return
+    c, hours = entry.runtime_data, msg["hours"]
+
+    def work():
+        # one day more of mode changes, so the timeline knows the mode at its left edge
+        return _read(c, "modes", hours + 24), _read(c, "decisions", hours), _read(c, "overrides", hours)
+
+    modes, decisions, overrides = await hass.async_add_executor_job(work)
+    users = await _users(hass, {o.get("user") for o in overrides})
+    for d in decisions:
+        d["name"] = _name(hass, d["light"])
+        reason = d.get("reason", "")
+        kind_why = reason.split(": ", 1)[1] if ": " in reason else reason
+        kind, _, why = kind_why.partition(" (")
+        d["text"] = target_text(f"{kind}: {why.rstrip(')')}", None)
+        d["time"] = d["time"].isoformat()
+    for o in overrides:
+        o.pop("inputs", None)
+        o["name"] = _name(hass, o["light"])
+        o["who"] = users.get(o.get("user")) if o.get("user") else None
+        o["text"] = override_text(o, o["name"], o["who"])
+        o["time"] = o["time"].isoformat()
+    for m in modes:
+        m["title"] = MODE_INFO.get(m["mode"], (m["mode"], ""))[0]
+        m["time"] = m["time"].isoformat()
+    connection.send_result(msg["id"], {"modes": modes, "decisions": decisions[-3000:], "overrides": overrides})
+
+
+def _learned(c) -> dict:
+    return c.config.setdefault("learned", {"dismissed": [], "applied": []})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/learning", vol.Optional("days", default=30): vol.Coerce(int)})
+@websocket_api.async_response
+async def ws_learning(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    entry = _entry(hass)
+    if entry is None:
+        connection.send_error(msg["id"], "not_ready", "Light Controller is not running")
+        return
+    c = entry.runtime_data
+    records = await hass.async_add_executor_job(lambda: (c.journal._flush(), c.journal.read("overrides", msg["days"]))[1])
+    people = [r for r in records if r.get("kind") in ("human", "scene")]
+    users = await _users(hass, {r.get("user") for r in people} | {e.get("user") for s in c.journal.suggestions for e in s.evidence})
+    learned = _learned(c)
+    sugg = []
+    for s in c.journal.suggestions:
+        name = _name(hass, s.light)
+        mode = MODE_INFO.get(s.mode, (s.mode, ""))[0]
+        if s.kind == "drop_trigger":
+            title = f"{name} gets switched off by hand during {mode}"
+            question = (f"Stop switching {name} on when {TRIGGER_TEXT.get(s.trigger, s.trigger)}?" if s.trigger
+                        else "Nothing to change automatically; worth a look.")
+        else:
+            title = f"{name} gets switched on by hand during {mode}"
+            question = (f"Switch {name} on automatically when {TRIGGER_TEXT.get(s.trigger, s.trigger)}?" if s.trigger
+                        else f"There is no automatic 'on' for {mode}; noted as an observation.")
+        sugg.append({
+            "key": s.key, "kind": s.kind, "light": s.light, "name": name, "mode": s.mode, "mode_title": mode,
+            "title": title, "question": question, "votes": s.votes, "against": s.against, "days": s.days,
+            "hours": s.hours, "confidence": round(s.confidence, 2), "actionable": bool(s.trigger),
+            "dismissed": s.key in learned["dismissed"],
+            "evidence": [{**e, "who": {"scene": "a scene"}.get(e["kind"]) or users.get(e.get("user")) or "someone"}
+                         for e in s.evidence],
+        })
+    by_room = Counter(r["room"] for r in people)
+    by_kind = Counter(r["kind"] for r in people)
+    by_mode = Counter(r.get("mode", "?") for r in people)
+    by_day = Counter(r["time"].date().isoformat() for r in people)
+    agreed = sum(1 for r in people if (r["to"] == "on") == (r.get("target") in ("on", "set")) and r.get("target") in ("on", "set", "off"))
+    connection.send_result(msg["id"], {
+        "days": msg["days"], "total": len(people), "by_room": by_room, "by_kind": by_kind, "by_mode": by_mode,
+        "by_day": by_day, "agreed": agreed, "suggestions": sugg, "applied": learned["applied"],
+        "rooms": {r.room_id: r.name for r in c.rooms},
+        "modes": {m: MODE_INFO[m][0] for m in ORDER},
+    })
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/suggestion", vol.Required("key"): str,
+                                  vol.Required("action"): vol.In(["accept", "dismiss", "restore"])})
+@websocket_api.require_admin
+@callback
+def ws_suggestion(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    entry = _entry(hass)
+    if entry is None:
+        connection.send_error(msg["id"], "not_ready", "Light Controller is not running")
+        return
+    c = entry.runtime_data
+    s = next((x for x in c.journal.suggestions if x.key == msg["key"]), None)
+    if s is None:
+        connection.send_error(msg["id"], "not_found", "No such suggestion (it may have been recomputed)")
+        return
+    config = json.loads(json.dumps(c.config))
+    learned = config.setdefault("learned", {"dismissed": [], "applied": []})
+    if msg["action"] == "accept":
+        if not apply(config, s):
+            connection.send_error(msg["id"], "nothing_to_change", "This suggestion does not change the configuration")
+            return
+        learned["applied"].append({"key": s.key, "time": dt_util.now().isoformat(timespec="minutes"), "light": s.light,
+                                   "name": _name(hass, s.light), "kind": s.kind, "trigger": s.trigger, "votes": s.votes})
+        c.journal.suggestions.remove(s)
+    elif msg["action"] == "dismiss":
+        if s.key not in learned["dismissed"]:
+            learned["dismissed"].append(s.key)
+    else:
+        learned["dismissed"] = [k for k in learned["dismissed"] if k != s.key]
+    hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_CONFIG: json.dumps(config, indent=1)})
+    c.apply_config(config)
+    c._schedule_soon()
+    connection.send_result(msg["id"], {"ok": True})

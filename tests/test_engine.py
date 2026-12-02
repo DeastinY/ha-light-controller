@@ -46,9 +46,11 @@ class Sim:
         self.s = Settings()
 
     def tick(self, now: datetime, *, home=True, focus=False, beamer=False, sun=-20.0, foreign=(), scenes=None, sunrise=time(8, 30)):
-        res = step(ROOMS, self.s, CurveSettings(), Inputs(
+        self.rooms = ROOMS
+        self.last_inputs = Inputs(
             now=now, sun_elevation=sun, sun_rising=now.hour < 12, home=home, focus=focus, beamer=beamer, sunrise_full=sunrise,
-            lights=dict(self.lights), sensors=dict(self.sensors), foreign_changes=frozenset(foreign), scene_changes=scenes or {}), self.st)
+            lights=dict(self.lights), sensors=dict(self.sensors), foreign_changes=frozenset(foreign), scene_changes=scenes or {})
+        res = self.res = step(ROOMS, self.s, CurveSettings(), self.last_inputs, self.st)
         for c in res.commands:
             old = self.lights[c.entity_id]
             self.lights[c.entity_id] = LightState(
@@ -287,3 +289,30 @@ def test_desk_never_switches_on_during_the_beamer():
     sim.sensors["binary_sensor.desk"] = True  # e.g. the cat
     sim.tick(at(20), sun=-30, beamer=True)
     assert not sim.lights["light.bar"].on
+
+
+def test_mode_ladder_explains_the_winner_and_skips_the_rest():
+    from engine.explain import mode_ladder, target_text
+
+    sim = Sim()
+    sim.tick(at(20), sun=-20)
+    rows = mode_ladder(sim.rooms, sim.s, sim.last_inputs, sim.st, sim.res.mode, "Alex")
+    assert [r["mode"] for r in rows][:2] == ["away", "wake"]
+    hit = [r for r in rows if r["hit"]]
+    assert len(hit) == 1 and hit[0]["mode"] == sim.res.mode.value
+    after = rows[[r["hit"] for r in rows].index(True) + 1:]
+    assert all(not r["checked"] for r in after)
+    assert rows[0]["text"] == "Alex is home."
+    assert "evening" in target_text("on: evening")
+    assert target_text("manual").startswith("Hands off")
+
+
+def test_accepting_a_suggestion_edits_on_in():
+    from engine.learn import Suggestion, apply
+
+    cfg = {"rooms": [{"room_id": "k", "kind": "ambient", "lights": [{"entity_id": "light.k", "on_in": ["wake", "dull"]}]}]}
+    assert apply(cfg, Suggestion("drop:light.k:dull", "drop_trigger", "light.k", "dull", "", 4, 0, trigger="dull"))
+    assert cfg["rooms"][0]["lights"][0]["on_in"] == ["wake"]
+    assert apply(cfg, Suggestion("add:light.k:evening", "add_trigger", "light.k", "evening", "", 4, 0, trigger="evening"))
+    assert cfg["rooms"][0]["lights"][0]["on_in"] == ["wake", "evening"]
+    assert not apply(cfg, Suggestion("x", "add_trigger", "light.k", "beamer", "", 4, 0, trigger=None))

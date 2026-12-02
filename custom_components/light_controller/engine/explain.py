@@ -1,0 +1,197 @@
+"""Plain-language explanations of what the engine decided and why. Pure functions, no Home Assistant imports.
+
+mode_ladder() walks the same checks as flat_mode() in priority order and says for each one why it did or did not
+apply; target_text() turns a light's target ("kind: reason") into a sentence; override_text() describes a change
+a person or a scene made, and what the controller does about it.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from .engine import _at, _t, _wake_times
+from .model import EngineState, Inputs, Look, Mode, RoomConfig, RoomKind, Settings
+
+MODE_INFO: dict[str, tuple[str, str]] = {
+    # mode: (title, what it does)
+    "away": ("Away", "Nobody is home: every light is off."),
+    "wake": ("Wake-up", "The bedroom light rises like a sunrise; the first motion in the hall switches on the morning lights."),
+    "sleep": ("Sleep", "Sleep Focus is on: everything is off, and motion or the desk switch nothing on."),
+    "beamer": ("Projector", "The projector runs: some lights go off, the rest are only dimmed and never switched on."),
+    "wind_down": ("Wind-down", "Late evening: lights get dimmer and warmer for bed. Nothing new is switched on."),
+    "evening": ("Evening", "The sun is down: the evening lights come on, warm and dimmer as it gets later."),
+    "dull": ("Dull day", "It is dark outside during the day: the dull-day lights come on."),
+    "day": ("Day", "Nothing special: lights stay as they are and their colour follows the daylight curve."),
+}
+TRIGGER_TEXT = {
+    "wake": "it's the morning and someone walked through the hall",
+    "dull": "it's a dull, dark day",
+    "evening": "it's evening",
+    "desk_away": "you left the desk, so the rest of the flat gets bright",
+    "beamer_bedtime": "it's past bedtime while the projector runs (a gentle cue)",
+}
+
+
+def _hm(d: datetime | None) -> str:
+    return d.strftime("%H:%M") if d else "?"
+
+
+def _mins(td: timedelta) -> str:
+    m = int(td.total_seconds() // 60)
+    return f"{m} min" if m < 90 else f"{m // 60} h {m % 60:02d} min"
+
+
+def mode_ladder(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineState, mode: Mode,
+                person: str = "You") -> list[dict]:
+    """One row per mode in priority order: {mode, title, hit, text}. The first hit is the current mode."""
+    now, t = inp.now, _t(inp.now)
+    rows: list[dict] = []
+
+    def row(m: Mode, hit: bool, text: str) -> None:
+        rows.append({"mode": m.value, "title": MODE_INFO[m.value][0], "hit": hit, "text": text})
+
+    # away
+    if inp.home:
+        row(Mode.AWAY, False, f"{person} is home.")
+    else:
+        since = st.away_since or now
+        gone = now - since
+        if st.someone_home_until and now < st.someone_home_until:
+            row(Mode.AWAY, False, f"{person} is out, but someone used a light, so the flat counts as occupied "
+                                  f"until {_hm(st.someone_home_until)}.")
+        elif gone < timedelta(minutes=s.away_delay_min):
+            row(Mode.AWAY, False, f"{person} left {_mins(gone)} ago. Away starts after {s.away_delay_min} min "
+                                  f"(at {_hm(since + timedelta(minutes=s.away_delay_min))}).")
+        else:
+            row(Mode.AWAY, mode is Mode.AWAY, f"{person} has been out for {_mins(gone)}.")
+    # wake
+    wt = _wake_times(inp, s)
+    if wt is None:
+        row(Mode.WAKE, False, "No wake-up time is set for today.")
+    else:
+        win, start, full = wt
+        end = _at(now, s.wake_end)
+        if win <= now < end and (now < full or inp.focus):
+            row(Mode.WAKE, mode is Mode.WAKE, f"Wake-up runs: the sunrise starts {_hm(start)} and is full at {_hm(full)}.")
+        elif now < win:
+            row(Mode.WAKE, False, f"Wake-up starts at {_hm(win)} (sunrise full at {_hm(full)}).")
+        else:
+            row(Mode.WAKE, False, f"Wake-up is over for today (sunrise was full at {_hm(full)}).")
+    # sleep
+    if inp.focus and (t >= s.sleep_from or (wt is not None and now < wt[0])):
+        row(Mode.SLEEP, mode is Mode.SLEEP, "Sleep Focus is on.")
+    elif inp.focus:
+        row(Mode.SLEEP, False, f"Sleep Focus is on, but before {s.sleep_from:%H:%M} it does not count as sleep.")
+    else:
+        row(Mode.SLEEP, False, "Sleep Focus is off.")
+    # beamer
+    row(Mode.BEAMER, inp.beamer and mode is Mode.BEAMER, "The projector is on." if inp.beamer else "The projector is off.")
+    # wind-down
+    late = t >= s.wind_down_start or t < s.dull_start
+    row(Mode.WIND_DOWN, late and mode is Mode.WIND_DOWN,
+        f"It's between {s.wind_down_start:%H:%M} and {s.dull_start:%H:%M}." if late
+        else f"Wind-down starts at {s.wind_down_start:%H:%M}.")
+    # evening
+    sun = inp.sun_elevation
+    sun_txt = f"{sun:.0f}°" if sun is not None else "unknown"
+    if t.hour < 12:
+        row(Mode.EVENING, False, f"Evening only starts after noon (the sun is at {sun_txt}).")
+    elif sun is not None and sun < s.evening_sun:
+        row(Mode.EVENING, mode is Mode.EVENING, f"The sun is at {sun_txt}, below {s.evening_sun:.0f}°.")
+    else:
+        row(Mode.EVENING, False, f"The sun is at {sun_txt}; evening starts when it drops below {s.evening_sun:.0f}°.")
+    # dull
+    desk = next((r for r in rooms if r.kind is RoomKind.DESK and r.lux_sensor), None)
+    lux = inp.sensors.get(desk.lux_sensor) if desk else None
+    lux_txt = f"{lux:.0f} lx" if isinstance(lux, (int, float)) else "no reading"
+    if st.dull:
+        row(Mode.DULL, mode is Mode.DULL, f"It has been dark at the window sensor ({lux_txt}, dull below {s.dull_lux:.0f} lx). "
+                                          f"Dull ends after {s.bright_delay_min} min above {s.dull_lux * s.bright_lux_factor:.0f} lx.")
+    elif st.lux_low_since:
+        row(Mode.DULL, False, f"Getting dark ({lux_txt}) since {_hm(st.lux_low_since)}; dull starts after {s.dull_delay_min} min "
+                              f"below {s.dull_lux:.0f} lx.")
+    else:
+        row(Mode.DULL, False, f"Bright enough ({lux_txt}; dull below {s.dull_lux:.0f} lx).")
+    row(Mode.DAY, mode is Mode.DAY, "None of the above applies.")
+    # rows below the winner were never looked at
+    seen = False
+    for r in rows:
+        r["checked"] = not seen
+        seen = seen or r["hit"]
+    return rows
+
+
+def _look(look: Look | None) -> str:
+    if look is None or not look.on:
+        return ""
+    bits = []
+    if look.brightness is not None:
+        bits.append(f"{look.brightness} %")
+    if look.kelvin is not None:
+        bits.append(f"{look.kelvin} K")
+    return f" ({', '.join(bits)})" if bits else ""
+
+
+def target_text(why: str, look: Look | None = None) -> str:
+    """'kind: reason' from Result.targets -> a sentence."""
+    if why in ("-", ""):
+        return "Not managed right now."
+    if why == "manual":
+        return "Hands off: someone changed this room by hand."
+    kind, _, reason = why.partition(": ")
+    scene = reason.startswith("scene (")
+    if scene:
+        reason = reason[7:-1]
+        return f"A scene set this room, so it is not switched on or off; it is only dimmed and warmed (it would be: {reason})."
+    if kind == "adjust":
+        base = {
+            "desk: bright enough": "The desk is bright enough; nothing to switch.",
+            "desk: blocked": "At night or in Sleep Focus the desk light is not switched on.",
+            "desk just left": "You just left the desk; it waits 30 s before fading.",
+            "desk fade": "Fading out while the desk is empty.",
+            "desk ramp": "Coming back up now that you're at the desk.",
+        }.get(reason)
+        if base:
+            return base
+        if reason.startswith("on after"):
+            return f"Switched on {reason[9:]} after you sit down."
+        return "Left on or off as it is; if it's on, colour and brightness follow the curve."
+    if kind == "hold":
+        return "Kept on: the motion light is still running."
+    if kind == "set":
+        return {"sunrise ramp": "Sunrise: rising slowly to wake you.", "desk fade": "Fading out while the desk is empty.",
+                "desk ramp": "Coming back up now that you're at the desk."}.get(reason, f"Set to{_look(look)}: {reason}.")
+    if kind == "off":
+        return {
+            "away": "Off: nobody is home.", "sleep": "Off: Sleep Focus is on.", "beamer": "Off while the projector runs.",
+            "no motion": "Off: no motion in the hall for a while.", "desk empty": "Off: the desk has been empty for 5 min.",
+            "desk fade": "Off: the desk has been empty for a while.",
+            "back at the desk / bright again": "Off again: you're back at the desk or it's bright again.",
+        }.get(reason, f"Off ({reason}).")
+    if kind == "on":
+        if reason in TRIGGER_TEXT:
+            return f"On{_look(look)} because {TRIGGER_TEXT[reason]}."
+        return {"motion": f"On{_look(look)}: motion in the hall and it's dark.",
+                "at the desk": f"On{_look(look)}: you're at the desk and it's dark there."}.get(reason, f"On{_look(look)} ({reason}).")
+    return why
+
+
+def override_text(rec: dict, name: str, who: str | None = None) -> str:
+    """A journal override record -> 'A scene switched off Kitchen. The controller wanted ...'."""
+    actor = {"scene": "A scene", "automation": "Another automation"}.get(rec.get("kind"), who or "Someone")
+    if rec.get("to") == "on":
+        b = rec.get("brightness_to")
+        what = f"switched on {name}" + (f" at {b} %" if b is not None and rec.get("brightness_from") is None else "")
+        if rec.get("sim_on"):
+            what = f"changed {name}"
+    else:
+        what = f"switched off {name}"
+    wanted = rec.get("target") or "-"
+    plan = {
+        "on": "the controller wanted it on", "set": "the controller wanted it on",
+        "off": "the controller wanted it off", "adjust": "the controller had no plan to switch it",
+        "hold": "the motion light was running", "manual": "the room was already hands off",
+    }.get(wanted, "the controller had no plan for it")
+    then = ("The room now follows only dimming and warming until the mode changes." if rec.get("kind") == "scene"
+            else "The room is hands off until the mode changes (at most 3 h).")
+    return f"{actor} {what} ({plan}). {then}"

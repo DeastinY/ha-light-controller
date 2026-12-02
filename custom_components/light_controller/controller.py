@@ -23,6 +23,7 @@ from .const import ECHO_WINDOW_S, SIGNAL_UPDATE
 from .engine.config import rooms_from_list, sensor_entities
 from .engine.curve import CurveSettings
 from .engine.engine import step
+from .engine.explain import mode_ladder
 from .engine.model import Command, EngineState, Inputs, LightState, Result, RoomConfig, Settings
 from .journal import Journal
 
@@ -68,16 +69,12 @@ def light_state(st: State | None) -> LightState:
 class Controller:
     def __init__(self, hass: HomeAssistant, options: dict[str, Any]) -> None:
         self.hass = hass
-        self.rooms: tuple[RoomConfig, ...] = rooms_from_list(options["rooms"])
-        self.inputs: dict[str, Any] = options["inputs"]
-        self.settings = _settings_from(Settings, options.get("settings", {}))
-        self.curve = _settings_from(CurveSettings, options.get("curve", {}))
         self.state = EngineState()
-        self.live: dict[str, bool] = {r.room_id: False for r in self.rooms}
-        self.room_of = {lc.entity_id: r.room_id for r in self.rooms for lc in r.lights}
-        self.self_managed = {lc.entity_id for r in self.rooms for lc in r.lights if lc.self_managed}
+        self.live: dict[str, bool] = {}
+        self.decisions: dict[str, deque[str]] = {}
         self.last: Result | None = None
-        self.decisions: dict[str, deque[str]] = {r.room_id: deque(maxlen=25) for r in self.rooms}
+        self.ladder: list[dict] = []
+        self.apply_config(options)
         self._own_contexts: deque[str] = deque(maxlen=500)
         self._own_until: dict[str, datetime] = {}
         self._scene_contexts: dict[str, datetime] = {}
@@ -88,6 +85,24 @@ class Controller:
         self._unsubs: list[CALLBACK_TYPE] = []
         self._timer: CALLBACK_TYPE | None = None
         self._soon: CALLBACK_TYPE | None = None
+
+    def apply_config(self, options: dict[str, Any]) -> None:
+        """(Re)read the configuration. Used at start and when a learned suggestion is accepted (no reload, state kept)."""
+        self.config = options
+        self.rooms: tuple[RoomConfig, ...] = rooms_from_list(options["rooms"])
+        self.inputs: dict[str, Any] = options["inputs"]
+        self.settings = _settings_from(Settings, options.get("settings", {}))
+        self.curve = _settings_from(CurveSettings, options.get("curve", {}))
+        self.room_of = {lc.entity_id: r.room_id for r in self.rooms for lc in r.lights}
+        self.self_managed = {lc.entity_id for r in self.rooms for lc in r.lights if lc.self_managed}
+        for r in self.rooms:
+            self.live.setdefault(r.room_id, False)
+            self.decisions.setdefault(r.room_id, deque(maxlen=25))
+
+    @property
+    def person_name(self) -> str:
+        st = self.hass.states.get(self.inputs.get("person") or "")
+        return st.name if st is not None else "You"
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -250,13 +265,23 @@ class Controller:
             self._timer()
             self._timer = None
         try:
-            res = step(self.rooms, self.settings, self.curve, self._inputs(), self.state)
+            self._last_inputs = self._inputs()
+            res = step(self.rooms, self.settings, self.curve, self._last_inputs, self.state)
         except Exception:  # never let one bad tick stop the controller
             _LOGGER.exception("light controller step failed")
             self._timer = async_call_later(self.hass, 60, self._timer_cb)
             return
         prev = self.last
         self.last = res
+        try:
+            self.ladder = mode_ladder(self.rooms, self.settings, self._last_inputs, self.state, res.mode, self.person_name)
+        except Exception:  # explanations must never break the controller
+            _LOGGER.exception("light controller explanation failed")
+            self.ladder = []
+        if prev is None or prev.mode is not res.mode:
+            why = next((r["text"] for r in self.ladder if r["hit"]), "")
+            self.journal.mode({"time": dt_util.now().isoformat(timespec="seconds"), "mode": res.mode.value,
+                               "from": prev.mode.value if prev else None, "why": why})
         stamp = dt_util.now().strftime("%H:%M:%S")
         for rec in self._pending:
             look, why = (prev.targets.get(rec["light"], (None, "-")) if prev else (None, "-"))
