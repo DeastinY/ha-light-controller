@@ -155,6 +155,8 @@ def target_text(why: str, look: Look | None = None, on: bool | None = None) -> s
         reason = reason[7:-1]
         return f"A scene set this room, so it is not switched on or off; it is only dimmed and warmed (it would be: {reason})."
     if kind == "adjust" and on is False:
+        if reason == "desk hours over":
+            return "Off: outside the desk hours, sitting down switches nothing on."
         if reason.startswith("desk"):
             return "Off: the desk is empty or bright enough." if reason != "desk: blocked" else \
                 "Off: at night or in Sleep Focus the desk light is not switched on."
@@ -164,6 +166,8 @@ def target_text(why: str, look: Look | None = None, on: bool | None = None) -> s
     if kind == "adjust":
         base = {
             "desk: bright enough": "The desk is bright enough; nothing to switch.",
+            "desk hours over": "Outside the desk hours: sitting down switches nothing on.",
+            "settled at the desk": "You are settled at the desk: nothing is switched on here until you get up.",
             "desk: blocked": "At night or in Sleep Focus the desk light is not switched on.",
             "desk just left": "You just left the desk; it waits 30 s before fading.",
             "desk fade": "Fading out while the desk is empty.",
@@ -183,6 +187,8 @@ def target_text(why: str, look: Look | None = None, on: bool | None = None) -> s
     if kind == "off":
         return {
             "morning over": "Off again after the early morning, until Sleep Focus ends.",
+            "desk hours over": "Off: the desk hours are over.",
+            "settled at the desk": "Off: you have been at the desk for a while, so the rest of the flat fades out.",
             "away": "Off: nobody is home.", "sleep": "Off: Sleep Focus is on.", "beamer": "Off while the projector runs.",
             "no motion": "Off: no motion in the hall for a while.", "desk empty": "Off: the desk has been empty for 5 min.",
             "desk fade": "Off: the desk has been empty for a while.",
@@ -190,6 +196,8 @@ def target_text(why: str, look: Look | None = None, on: bool | None = None) -> s
         }.get(reason) or (f"Off for the night: it switches off at {reason[10:]} and stays off until noon."
                           if reason.startswith("off after") else f"Off ({reason}).")
     if kind == "on":
+        if reason == "evening light":
+            return "On as an evening light: the desk hours are over and it's evening."
         if reason == "morning":
             return f"On{_look(look)}: someone is up early."
         if reason in TRIGGER_TEXT:

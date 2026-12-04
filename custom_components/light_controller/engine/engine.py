@@ -72,6 +72,7 @@ class Context:
     prev_kelvin: int
     desk_away: bool
     early: Early | None = None
+    settled: bool = False
     fast: bool = False
 
 
@@ -200,6 +201,20 @@ def _desk_away(c_rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: En
             and inp.now - rs.empty_since >= timedelta(minutes=s.desk_away_delay_min))
 
 
+def _desk_settled(c_rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineState, mode: Mode) -> bool:
+    """At the desk for a while: the rest of the flat is not needed."""
+    if s.desk_settled_min is None or mode not in (Mode.DAY, Mode.DULL, Mode.EVENING):
+        return False
+    desk = next((r for r in c_rooms if r.kind is RoomKind.DESK), None)
+    rs = st.rooms.get(desk.room_id) if desk is not None else None
+    if rs is None:
+        return False
+    if rs.occupied:
+        return rs.occupied_since is not None and inp.now - rs.occupied_since >= timedelta(minutes=s.desk_settled_min)
+    # a short trip away from the desk does not bring the flat back at once
+    return rs.settled and rs.empty_since is not None and inp.now - rs.empty_since < timedelta(seconds=s.desk_empty_s)
+
+
 def _active_triggers(ctx: Context) -> set[Trigger]:
     s, mode, now = ctx.s, ctx.mode, ctx.inp.now
     active: set[Trigger] = set()
@@ -230,6 +245,10 @@ def _ambient(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
             continue
         if mode is Mode.BEAMER and lc.beamer_off:
             out[lc.entity_id] = Target("off", None, "beamer")
+            continue
+        if ctx.settled:
+            out[lc.entity_id] = (Target("off", Look(False, transition=s.desk_settled_fade_s), "settled at the desk")
+                                 if lc.entity_id in rs.auto_on else Target("adjust", None, "settled at the desk"))
             continue
         if mode is Mode.WAKE and ctx.early is not None and Trigger.WAKE in lc.on_in:
             out[lc.entity_id] = _early_wake_light(ctx, rs, lc, k)
@@ -363,10 +382,13 @@ def _passage(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
         hit = sorted(t.value for t in active & lc.on_in)
         if ctx.mode is Mode.AWAY or (ctx.mode is Mode.SLEEP and not motion):
             out[lc.entity_id] = Target("off", None, ctx.mode.value)
-        elif hit and not blocked:
+        elif hit and ctx.settled and ls.on and not motion and lc.entity_id in rs.held_on:
+            out[lc.entity_id] = Target("off", Look(False, transition=s.desk_settled_fade_s), "settled at the desk")
+        elif hit and not blocked and not ctx.settled:
             rs.auto_on.discard(lc.entity_id)  # held on by the mode, not by motion: no motion timeout
             look = Look(True, min(_house_brightness(ctx) or 100, ctx.cap), ctx.kelvin if lc.follow_curve else None)
             out[lc.entity_id] = Target("on", look, hit[0])
+            rs.held_on.add(lc.entity_id)
         elif motion and not any_on and not blocked and (lux is None or lux < s.passage_lux):
             if night:
                 look = Look(True, s.nightlight_brightness, s.nightlight_kelvin)
@@ -405,6 +427,21 @@ def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
 
     if ctx.mode in (Mode.AWAY, Mode.SLEEP):
         return {lc.entity_id: Target("off", None, ctx.mode.value) for lc in room.lights}
+
+    if (s.desk_from is not None or s.desk_until is not None) and not _between(
+            t, s.desk_from or time(0, 0), s.desk_until or time(23, 59, 59)):
+        rs.stored, rs.ramp_from = {}, {}
+        for lc in room.lights:
+            e = lc.entity_id
+            if lc.evening_light and ctx.mode is Mode.EVENING:
+                out[e] = Target("on", Look(True), "evening light")
+            elif lc.evening_light and (occupied or ctx.mode not in (Mode.DAY, Mode.DULL)):
+                out[e] = Target("adjust", None, "desk hours over")  # stays as it is until the evening or bedtime
+            elif e in rs.auto_on:
+                out[e] = Target("off", None, "desk hours over")
+            else:
+                out[e] = Target("adjust", None, "desk hours over")
+        return out
 
     blocked = (_between(t, time(0, 0), s.night_end) or (inp.focus and t >= s.focus_block_after)
                or ctx.mode is Mode.BEAMER)
@@ -482,7 +519,7 @@ def _plan_light(ctx: Context, room: RoomConfig, lc: LightConfig, tg: Target, sof
         return None
     s = ctx.s
     if tg.kind == "off":
-        return Look(False, transition=3) if ls.on else None
+        return Look(False, transition=tg.look.transition if tg.look is not None and tg.look.transition else 3) if ls.on else None
     if tg.kind == "on" and not ls.on:
         if soft:
             return None
@@ -576,11 +613,16 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
             ls = inp.lights.get(lc.entity_id)
             if ls is not None and ls.available and not ls.on:
                 rs.auto_on.discard(lc.entity_id)
+                rs.held_on.discard(lc.entity_id)
 
     kv = kelvin(now, inp.sun_elevation, cs)
     prev = kelvin(now - timedelta(minutes=1), inp.sun_elevation, cs)
     cap = brightness_cap(now, cs)
     ctx = Context(rooms, s, cs, inp, st, mode, kv, cap, prev, _desk_away(rooms, s, inp, st, mode), _early(inp, s))
+    ctx.settled = _desk_settled(rooms, s, inp, st, mode)
+    for r in rooms:
+        if r.kind is RoomKind.DESK:
+            st.rooms[r.room_id].settled = ctx.settled
 
     commands: list[Command] = []
     targets: dict[str, tuple[Look | None, str]] = {}

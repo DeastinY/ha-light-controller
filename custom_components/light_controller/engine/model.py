@@ -43,6 +43,7 @@ class LightConfig:
     beamer_off: bool = False  # switched off when the beamer starts
     off_at: time | None = None  # switched off at this time every night (Twinkly)
     on_delay_s: int = 0  # desk: switched on this long after sitting down (Donut)
+    evening_light: bool = False  # desk: outside the desk hours it is an evening light instead of following presence
     companions: tuple[str, ...] = ()  # entities switched on together with it (WLED segments)
     self_managed: bool = False  # something else also drives it (own timer, app): its changes are not overrides
 
@@ -94,6 +95,10 @@ class Settings:
     desk_away_from: time = time(8, 0)
     desk_away_until: time = time(18, 0)
     desk_away_delay_min: float = 5.0  # desk empty this long before the flat goes bright
+    # settled at the desk (optional): after this many minutes at the desk, the lights the controller switched on in
+    # the other rooms fade out. They come back once the desk has been empty for desk_empty_s.
+    desk_settled_min: float | None = None
+    desk_settled_fade_s: int = 120
     passage_lux: float = 30.0
     passage_off_delay_min: float = 2.0
     passage_dim_level: int = 5
@@ -106,6 +111,10 @@ class Settings:
     desk_empty_s: int = 30
     desk_fade_s: int = 270  # fade length after desk_empty_s
     desk_ramp_s: int = 60
+    # desk hours (optional): only between these times do the desk lights follow presence. Outside them the lights the
+    # controller switched on go off and nothing comes on, except `evening_light` lights, which are on in the evening.
+    desk_from: time | None = None
+    desk_until: time | None = None
     beamer_bedtime: time = time(23, 30)
     beamer_bedtime_brightness: int = 1
     manual_max_h: float = 3.0
@@ -166,6 +175,8 @@ class RoomState:
     scene_since: datetime | None = None  # a scene set the look: dim/warm only until the next mode change
     scene_base: dict[str, Look] = field(default_factory=dict)
     auto_on: set[str] = field(default_factory=set)  # lights the controller switched on
+    held_on: set[str] = field(default_factory=set)  # passage lights a mode holds on (no motion timeout)
+    settled: bool = False  # desk: at the desk long enough that the rest of the flat fades out
     # passage
     last_motion: datetime | None = None
     # desk

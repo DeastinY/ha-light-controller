@@ -103,6 +103,7 @@ Paste one JSON document. Entities are examples.
 | `beamer_off` | switched off when the beamer starts |
 | `off_at` | switched off at this time every night |
 | `on_delay_s` | `desk` rooms: switched on this many seconds after sitting down |
+| `evening_light` | `desk` rooms: outside the desk hours the light is on in `evening` mode instead of following presence |
 | `companions` | entities switched on together with the light (e.g. WLED segments) |
 | `self_managed` | something else also drives this light; its changes are not overrides |
 
@@ -139,6 +140,16 @@ For a household where someone gets up before the main sleeper. Set `early_full` 
 
 The motion light in a `passage` room works from the moment the `wake` lights fade in, also inside the small-hours block. Lights that were
 already on are left alone, and a light someone switches off stays off until the Focus ends.
+
+### Desk hours and settling in
+
+- `desk_from` / `desk_until` (for example `"desk_until": "17:00"`): only between these times do the desk lights follow
+  presence. Outside them the lights the controller switched on go off and sitting down switches nothing on. A light
+  marked `evening_light` is the exception: it is on while the mode is `evening` and stays as it is until bedtime.
+- `desk_settled_min` (for example `10`): after this many minutes at the desk, the lights the controller switched on
+  in the other rooms fade out over `desk_settled_fade_s` (120 s). They return once the desk has been empty for
+  `desk_empty_s`. Lights someone else switched on, and rooms set by a scene, are left alone; the motion light in a
+  `passage` room keeps working.
 
 ## Development
 

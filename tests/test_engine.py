@@ -336,6 +336,85 @@ def test_desk_off_after_five_minutes():
 
 # ----------------------------------------------------------------------------- learning
 
+def test_desk_hours_then_only_the_evening_light():
+    from dataclasses import replace
+
+    rooms = rooms_from_list([{"room_id": "office", "kind": "desk", "presence_sensor": "binary_sensor.desk", "lux_sensor": "sensor.desk_lux",
+                              "lights": [{"entity_id": "light.bar", "follow_curve": False},
+                                         {"entity_id": "light.plug", "follow_curve": False, "evening_light": True}]}])
+    s = replace(Settings(), desk_until=time(17, 0))
+    st = EngineState()
+    lights = {"light.bar": LightState(color_temp=False), "light.plug": PLUG}
+
+    def tick(now, occupied, sun):
+        inp = Inputs(now=now, sun_elevation=sun, sun_rising=False, home=True, focus=False, beamer=False, sunrise_full=None,
+                     lights=dict(lights), sensors={"binary_sensor.desk": occupied, "sensor.desk_lux": 10.0})
+        res = step(rooms, s, CurveSettings(), inp, st)
+        for c in res.commands:
+            old = lights[c.entity_id]
+            lights[c.entity_id] = LightState(on=c.look.on, brightness=c.look.brightness, dimmable=old.dimmable, color_temp=False)
+        return res
+
+    tick(at(16, 50), True, -3.0)
+    tick(at(16, 53), True, -3.0)
+    assert lights["light.bar"].on and lights["light.plug"].on  # desk hours: presence as before
+    tick(at(17, 0), True, -3.0)
+    assert not lights["light.bar"].on and lights["light.plug"].on  # 17:00: only the evening light stays
+    tick(at(17, 30), False, -8.0)
+    tick(at(18, 30), False, -8.0)
+    assert lights["light.plug"].on  # not tied to presence any more
+    tick(at(19, 0), True, -8.0)
+    tick(at(19, 5), True, -8.0)
+    assert not lights["light.bar"].on  # sitting down in the evening switches nothing on
+    tick(at(23, 0), True, -30.0, )
+    assert lights["light.plug"].on  # wind-down leaves it as it is
+    lights["light.plug"] = PLUG
+    tick(at(16, 0, day=3), True, 8.0)
+    tick(at(17, 5, day=3), True, 8.0)
+    assert lights["light.plug"].on  # came on with presence, kept while still at the desk
+    tick(at(17, 10, day=3), False, 8.0)
+    assert not lights["light.plug"].on  # still light outside: not an evening light yet
+    tick(at(17, 40, day=3), False, 3.0)
+    assert lights["light.plug"].on
+
+
+def test_settled_at_the_desk_fades_out_the_rest_of_the_flat():
+    from dataclasses import replace
+
+    sim = Sim()
+    sim.s = replace(sim.s, desk_settled_min=10)
+    sim.tick(at(18), sun=-10)
+    assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on
+    sim.sensors["binary_sensor.desk"] = True
+    sim.tick(at(18, 5), sun=-10)
+    sim.tick(at(18, 14), sun=-10)
+    assert sim.lights["light.lamp"].on  # not long enough yet
+    res = sim.tick(at(18, 16), sun=-10)
+    assert not sim.lights["light.lamp"].on and not sim.lights["light.tree"].on
+    assert all(c.look.transition == 120 for c in res.commands if c.entity_id in ("light.lamp", "light.tree"))
+    sim.sensors["binary_sensor.motion"] = True  # someone else walks through the hall: the motion light still works
+    sim.tick(at(18, 20), sun=-10)
+    assert sim.lights["light.hall"].on and not sim.lights["light.lamp"].on
+    sim.sensors["binary_sensor.motion"] = False
+    sim.sensors["binary_sensor.desk"] = False
+    sim.tick(at(18, 30), sun=-10)
+    sim.tick(at(18, 30) + timedelta(seconds=15), sun=-10)
+    assert not sim.lights["light.lamp"].on  # a few seconds away do not bring it back
+    sim.tick(at(18, 31), sun=-10)
+    assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on  # up from the desk: the evening lights return
+
+
+def test_settled_at_the_desk_leaves_lights_alone_that_someone_else_set():
+    from dataclasses import replace
+
+    sim = Sim(light_lamp=LightState(on=True, brightness=40, kelvin=2700))  # on before the controller did anything
+    sim.s = replace(sim.s, desk_settled_min=10)
+    sim.sensors["binary_sensor.desk"] = True
+    sim.tick(at(18), sun=-10)
+    sim.tick(at(18, 20), sun=-10)
+    assert sim.lights["light.lamp"].on and not sim.lights["light.tree"].on
+
+
 def test_learning_suggests_dropping_a_trigger_people_keep_undoing():
     from engine.learn import suggest
 

@@ -23,6 +23,7 @@ def light_from_dict(d: dict[str, Any]) -> LightConfig:
         beamer_off=d.get("beamer_off", False),
         off_at=_time(d.get("off_at")),
         on_delay_s=int(d.get("on_delay_s", 0)),
+        evening_light=d.get("evening_light", False),
         companions=tuple(d.get("companions", [])),
         self_managed=d.get("self_managed", False),
     )
