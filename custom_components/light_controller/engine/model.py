@@ -99,6 +99,8 @@ class Settings:
     # the other rooms fade out. They come back once the desk has been empty for desk_empty_s.
     desk_settled_min: float | None = None
     desk_settled_fade_s: int = 120
+    desk_settled_from: time | None = None  # optional window, e.g. 09:00 - 17:00: outside it the rule does nothing
+    desk_settled_until: time | None = None
     passage_lux: float = 30.0
     passage_off_delay_min: float = 2.0
     passage_dim_level: int = 5

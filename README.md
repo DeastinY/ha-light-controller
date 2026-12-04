@@ -152,6 +152,8 @@ already on are left alone, and a light someone switches off stays off until the 
   in the other rooms fade out over `desk_settled_fade_s` (120 s). They return once the desk has been empty for
   `desk_empty_s`. Lights someone else switched on, and rooms set by a scene, are left alone; the motion light in a
   `passage` room keeps working.
+- `desk_settled_from` / `desk_settled_until` (for example `"09:00"` / `"17:00"`): the settling rule only works between
+  these times. When the window ends while you sit at the desk, the faded lights come back as the mode wants them.
 
 ## Development
 

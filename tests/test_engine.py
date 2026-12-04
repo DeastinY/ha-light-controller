@@ -443,6 +443,18 @@ def test_settled_at_the_desk_leaves_lights_alone_that_someone_else_set():
     assert sim.lights["light.lamp"].on and not sim.lights["light.tree"].on
 
 
+def test_settled_at_the_desk_only_inside_its_window():
+    from dataclasses import replace
+
+    sim = Sim()
+    sim.s = replace(sim.s, desk_settled_min=10, desk_settled_from=time(9, 0), desk_settled_until=time(17, 0))
+    sim.tick(at(18), sun=-10)
+    sim.sensors["binary_sensor.desk"] = True
+    sim.tick(at(18, 5), sun=-10)
+    sim.tick(at(18, 30), sun=-10)
+    assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on  # evening: the flat stays lit
+
+
 def test_learning_suggests_dropping_a_trigger_people_keep_undoing():
     from engine.learn import suggest
 

@@ -205,6 +205,9 @@ def _desk_settled(c_rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st:
     """At the desk for a while: the rest of the flat is not needed."""
     if s.desk_settled_min is None or mode not in (Mode.DAY, Mode.DULL, Mode.EVENING):
         return False
+    if (s.desk_settled_from is not None or s.desk_settled_until is not None) and not _between(
+            _t(inp.now), s.desk_settled_from or time(0, 0), s.desk_settled_until or time(23, 59, 59)):
+        return False
     desk = next((r for r in c_rooms if r.kind is RoomKind.DESK), None)
     rs = st.rooms.get(desk.room_id) if desk is not None else None
     if rs is None:
