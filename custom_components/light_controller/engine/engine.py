@@ -437,6 +437,11 @@ def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
                 out[e] = Target("on", Look(True), "evening light")
             elif lc.evening_light and (occupied or ctx.mode not in (Mode.DAY, Mode.DULL)):
                 out[e] = Target("adjust", None, "desk hours over")  # stays as it is until the evening or bedtime
+            elif lc.self_managed:
+                # it has its own schedule: never switched on here, and only switched off behind an empty desk
+                gone = (now - rs.empty_since).total_seconds() if rs.empty_since else 0
+                out[e] = (Target("off", None, "desk empty") if not occupied and gone >= s.desk_empty_s + s.desk_fade_s
+                          else Target("adjust", None, "desk hours over"))
             elif e in rs.auto_on:
                 out[e] = Target("off", None, "desk hours over")
             else:

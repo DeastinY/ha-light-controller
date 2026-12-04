@@ -146,6 +146,8 @@ already on are left alone, and a light someone switches off stays off until the 
 - `desk_from` / `desk_until` (for example `"desk_until": "17:00"`): only between these times do the desk lights follow
   presence. Outside them the lights the controller switched on go off and sitting down switches nothing on. A light
   marked `evening_light` is the exception: it is on while the mode is `evening` and stays as it is until bedtime.
+  A `self_managed` light is not switched on either, but it stays on while someone sits there and goes off behind
+  an empty desk.
 - `desk_settled_min` (for example `10`): after this many minutes at the desk, the lights the controller switched on
   in the other rooms fade out over `desk_settled_fade_s` (120 s). They return once the desk has been empty for
   `desk_empty_s`. Lights someone else switched on, and rooms set by a scene, are left alone; the motion light in a

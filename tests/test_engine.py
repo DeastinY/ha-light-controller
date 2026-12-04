@@ -378,6 +378,34 @@ def test_desk_hours_then_only_the_evening_light():
     assert lights["light.plug"].on
 
 
+def test_after_desk_hours_a_self_managed_light_stays_on_while_someone_sits_there():
+    from dataclasses import replace
+
+    rooms = rooms_from_list([{"room_id": "office", "kind": "desk", "presence_sensor": "binary_sensor.desk", "lux_sensor": "sensor.desk_lux",
+                              "lights": [{"entity_id": "light.bar", "follow_curve": False},
+                                         {"entity_id": "light.panel", "follow_curve": False, "self_managed": True}]}])
+    s = replace(Settings(), desk_until=time(17, 0))
+    st = EngineState()
+    lights = {"light.bar": LightState(color_temp=False), "light.panel": LightState(color_temp=False)}
+
+    def tick(now, occupied):
+        inp = Inputs(now=now, sun_elevation=-8.0, sun_rising=False, home=True, focus=False, beamer=False, sunrise_full=None,
+                     lights=dict(lights), sensors={"binary_sensor.desk": occupied, "sensor.desk_lux": 10.0})
+        for c in step(rooms, s, CurveSettings(), inp, st).commands:
+            lights[c.entity_id] = LightState(on=c.look.on, brightness=c.look.brightness, color_temp=False)
+
+    tick(at(16, 50), True)
+    assert lights["light.bar"].on and lights["light.panel"].on
+    tick(at(17, 1), True)
+    assert not lights["light.bar"].on and lights["light.panel"].on  # its own schedule dims it; we leave it on
+    tick(at(18, 0), False)
+    tick(at(18, 6), False)
+    assert not lights["light.panel"].on  # desk empty for five minutes
+    tick(at(18, 30), True)
+    tick(at(18, 40), True)
+    assert not lights["light.panel"].on and not lights["light.bar"].on  # and nothing switches it on again
+
+
 def test_settled_at_the_desk_fades_out_the_rest_of_the_flat():
     from dataclasses import replace
 
