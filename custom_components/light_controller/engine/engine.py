@@ -91,24 +91,28 @@ DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 @dataclass(frozen=True)
 class Early:
-    """Today's early-morning plan: fade in, bedroom out again, everything out before the early riser leaves."""
+    """Today's early-morning plan: sunrise ramp, bedroom out again, everything out before the early riser leaves."""
 
-    start: datetime
-    lit: datetime  # fade in done
+    start: datetime  # the bedroom ramp starts
+    flat_on: datetime  # the wake lights start to fade in
+    full: datetime  # ramp and fade in done: the early riser gets up
+    bed_hold: datetime  # the bedroom starts to fade out
     bed_off: datetime  # bedroom dark again
     fade_out: datetime  # wake lights start to fade out
     leave: datetime
 
 
 def _early(inp: Inputs, s: Settings) -> Early | None:
-    if s.early_start is None or DAY_NAMES[inp.now.weekday()] not in s.early_days:
+    if s.early_full is None or DAY_NAMES[inp.now.weekday()] not in s.early_days:
         return None
-    start, leave = _at(inp.now, s.early_start), _at(inp.now, s.early_leave)
-    if leave <= start:
+    full, leave = _at(inp.now, s.early_full), _at(inp.now, s.early_leave)
+    if leave <= full:
         return None
-    lit = min(start + timedelta(minutes=s.early_fade_in_min), leave)
-    return Early(start, lit, min(lit + timedelta(minutes=s.early_bedroom_off_min), leave),
-                 max(leave - timedelta(minutes=s.early_fade_out_min), lit), leave)
+    start = full - timedelta(minutes=s.sunrise_duration_min)
+    hold = min(full + timedelta(minutes=s.early_bedroom_hold_min), leave)
+    return Early(start, max(full - timedelta(minutes=s.early_fade_in_min), start), full, hold,
+                 min(hold + timedelta(minutes=s.early_bedroom_off_min), leave),
+                 max(leave - timedelta(minutes=s.early_fade_out_min), full), leave)
 
 
 FADE_STEPS = 20
@@ -260,11 +264,13 @@ def _early_wake_light(ctx: Context, rs: RoomState, lc: LightConfig, k: int | Non
     ls = ctx.inp.lights.get(lc.entity_id, LightState(available=False))
     ours = lc.entity_id in rs.auto_on
     top = s.wake_flat_brightness
-    if now < e.lit:
+    if now < e.flat_on:
+        return Target("adjust", None, "morning")
+    if now < e.full:
         if ls.on and not ours:
             return Target("adjust", None, "morning")
         ctx.fast = True
-        p, sec = _fade(now, e.start, e.lit)
+        p, sec = _fade(now, e.flat_on, e.full)
         return Target("set", Look(True, max(1, round(top * p)), k, sec), "morning fade in")
     if not ctx.inp.focus or now < e.fade_out:  # the sleeper is up already: nothing fades out
         return Target("on", Look(True, top, k, 30), "morning") if now < e.leave else Target("adjust", None, "morning")
@@ -275,6 +281,14 @@ def _early_wake_light(ctx: Context, rs: RoomState, lc: LightConfig, k: int | Non
         p, sec = _fade(now, e.fade_out, e.leave)
         return Target("set", Look(True, max(1, round(top * (1 - p))), k, sec), "morning fade out")
     return Target("off", None, "morning over")
+
+
+def _sunrise(s: Settings, now: datetime, start: datetime, full: datetime) -> Target:
+    p = (now - start) / (full - start)
+    step = int(p * 30) / 30  # 30 steps, like the old ramp
+    b = max(1, round(1 + 99 * step))
+    kv = round((s.sunrise_start_kelvin + (s.sunrise_end_kelvin - s.sunrise_start_kelvin) * step) / 100) * 100
+    return Target("set", Look(True, b, kv, 110), "sunrise ramp")
 
 
 def _bedroom(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
@@ -289,18 +303,17 @@ def _bedroom(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
         if i == 0 and ctx.early is not None and ctx.mode is Mode.WAKE:
             e = ctx.early
             ls = inp.lights.get(lc.entity_id, LightState(available=False))
-            if now < e.lit and st.wake_date != today and not ls.on and ls.available:
-                st.wake_date = today  # as with the ramp: only a light that is off fades in
-            if st.wake_date == today and (now < e.lit or lc.entity_id in rs.auto_on):
-                top = s.wake_flat_brightness
-                kv = ctx.kelvin if lc.follow_curve else None
-                if now < e.lit:
-                    p, sec = _fade(now, e.start, e.lit)
-                    out[lc.entity_id] = Target("set", Look(True, max(1, round(top * p)), kv, sec), "morning fade in")
+            if now < e.full and st.wake_date != today and not ls.on and ls.available:
+                st.wake_date = today  # the ramp starts only on a light that is off
+            if st.wake_date == today and (now < e.full or lc.entity_id in rs.auto_on):
+                if now < e.full:
+                    out[lc.entity_id] = _sunrise(s, now, e.start, e.full)
                     ctx.fast = True
+                elif now < e.bed_hold:
+                    out[lc.entity_id] = Target("hold", None, "sunrise done")
                 elif now < e.bed_off:
-                    p, sec = _fade(now, e.lit, e.bed_off)
-                    out[lc.entity_id] = Target("set", Look(True, max(1, round(top * (1 - p))), kv, sec), "morning fade out")
+                    p, sec = _fade(now, e.bed_hold, e.bed_off)
+                    out[lc.entity_id] = Target("set", Look(True, max(1, round(100 * (1 - p))), None, sec), "morning fade out")
                     ctx.fast = True
                 else:
                     out[lc.entity_id] = Target("off", None, "morning over")
@@ -312,11 +325,7 @@ def _bedroom(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
                 if st.wake_date != today and not ls.on and ls.available:
                     st.wake_date = today  # the ramp starts only on a light that is off
                 if st.wake_date == today:
-                    p = (now - start) / (full - start)
-                    step = int(p * 30) / 30  # 30 steps, like the old ramp
-                    b = max(1, round(1 + 99 * step))
-                    kv = round((s.sunrise_start_kelvin + (s.sunrise_end_kelvin - s.sunrise_start_kelvin) * step) / 100) * 100
-                    out[lc.entity_id] = Target("set", Look(True, b, kv, 110), "sunrise ramp")
+                    out[lc.entity_id] = _sunrise(s, now, start, full)
                     ctx.fast = True
                     continue
         out[lc.entity_id] = Target("adjust", None, ctx.mode.value)
@@ -343,7 +352,7 @@ def _passage(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
     if motion:
         rs.last_motion = now
     # in wake mode someone is up: the small-hours block and the nightlight end early
-    waking = ctx.mode is Mode.WAKE
+    waking = ctx.mode is Mode.WAKE and (ctx.early is None or now >= ctx.early.flat_on)
     blocked = (_between(t, time(0, 0), s.night_end) and not waking) or (inp.focus and t >= s.focus_block_after)
     night = _between(t, s.night_start, s.night_end) and not waking
     out: dict[str, Target] = {}

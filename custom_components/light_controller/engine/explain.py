@@ -67,7 +67,7 @@ def mode_ladder(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Eng
     # wake
     wt, early = _wake_times(inp, s), _early(inp, s)
     if early is not None:
-        plan = (f"lights fade in at {_hm(early.start)}, the bedroom is dark again by {_hm(early.bed_off)}, and everything "
+        plan = (f"the sunrise is full at {_hm(early.full)}, the bedroom is dark again by {_hm(early.bed_off)}, and everything "
                 f"fades out by {_hm(early.leave)}")
         if early.start <= now < _at(now, s.wake_end) and (now < early.leave or inp.focus):
             tail = " Since then the lights wait for Sleep Focus to end." if now >= early.leave else ""
@@ -175,7 +175,7 @@ def target_text(why: str, look: Look | None = None, on: bool | None = None) -> s
             return f"Switched on {reason[9:]} after you sit down."
         return "Left on or off as it is; if it's on, colour and brightness follow the curve."
     if kind == "hold":
-        return "Kept on: the motion light is still running."
+        return "Sunrise done: left as it is for a moment." if reason == "sunrise done" else "Kept on: the motion light is still running."
     if kind == "set":
         return {"sunrise ramp": "Sunrise: rising slowly to wake you.", "morning fade in": "Early morning: fading in.",
                 "morning fade out": "Early morning: fading out again.", "desk fade": "Fading out while the desk is empty.",

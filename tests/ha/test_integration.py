@@ -126,11 +126,11 @@ async def test_switching_off_during_a_fade_is_a_person_not_an_echo(hass: HomeAss
     freezer.move_to("2026-12-02 19:00:00+01:00")
     await hass.config.async_set_time_zone("Europe/Berlin")
     async_mock_service(hass, "light", "turn_on")
-    cfg = {**CONFIG, "settings": {"early_start": "06:20", "early_days": ["mon"], "early_fade_in_min": 8}}
+    cfg = {**CONFIG, "settings": {"early_full": "06:20", "early_days": ["mon"], "early_fade_in_min": 8}}
     entry = MockConfigEntry(domain=DOMAIN, data={"config": json.dumps(cfg)}, unique_id=DOMAIN)
     await _setup(hass, entry)
     s = entry.runtime_data.settings
-    assert s.early_start == time(6, 20) and s.early_days == frozenset({"mon"}) and s.early_fade_in_min == 8
+    assert s.early_full == time(6, 20) and s.early_days == frozenset({"mon"}) and s.early_fade_in_min == 8
 
     async def settle() -> None:
         await hass.async_block_till_done()
