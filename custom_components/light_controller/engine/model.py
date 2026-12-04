@@ -81,6 +81,15 @@ class Settings:
     sunrise_end_kelvin: int = 5000
     wake_flat_brightness: int = 70
     wake_flat_fade_s: int = 180
+    # early morning (optional): someone gets up before the main sleeper. On these days it replaces the sunrise ramp:
+    # every wake light and the bedroom fade in at early_start, the bedroom fades out again, the rest fades out
+    # before early_leave, and everything stays off until the Focus ends.
+    early_start: time | None = None
+    early_days: frozenset[str] = frozenset({"mon", "tue", "wed", "thu", "fri"})
+    early_fade_in_min: float = 10.0
+    early_bedroom_off_min: float = 5.0  # the bedroom fades out over this long, right after the fade in
+    early_leave: time = time(7, 0)  # the early riser is gone: wake lights are off by then
+    early_fade_out_min: float = 10.0
     desk_away_from: time = time(8, 0)
     desk_away_until: time = time(18, 0)
     desk_away_delay_min: float = 5.0  # desk empty this long before the flat goes bright

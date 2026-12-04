@@ -184,6 +184,89 @@ def test_switching_the_bedroom_off_ends_the_ramp():
     assert not sim.lights["light.bed"].on
 
 
+def _early_sim() -> Sim:
+    from dataclasses import replace
+
+    sim = Sim()
+    sim.s = replace(sim.s, early_start=time(6, 20))
+    return sim
+
+
+def _run(sim: Sim, start: datetime, end: datetime, **kw) -> None:
+    now = start
+    while now < end:
+        sim.tick(now, **kw)
+        now += timedelta(seconds=15)
+
+
+def test_early_morning_fades_in_bedroom_out_again_and_all_out_before_leaving():
+    sim = _early_sim()  # 2026-12-03 is a Thursday
+    assert sim.tick(at(6, 19, day=3), focus=True).mode is Mode.SLEEP
+    assert not sim.lights["light.bed"].on and not sim.lights["light.lamp"].on
+    _run(sim, at(6, 20, day=3), at(6, 25, day=3), focus=True)
+    assert sim.res.mode is Mode.WAKE
+    assert 30 <= sim.lights["light.bed"].brightness <= 40 and 30 <= sim.lights["light.lamp"].brightness <= 40
+    _run(sim, at(6, 25, day=3), at(6, 31, day=3), focus=True)
+    assert sim.lights["light.lamp"].brightness == 70
+    assert sim.lights["light.bed"].on and sim.lights["light.bed"].brightness < 70  # already on its way out
+    _run(sim, at(6, 31, day=3), at(6, 36, day=3), focus=True)
+    assert not sim.lights["light.bed"].on  # dark again 5 minutes after the fade in
+    assert sim.lights["light.lamp"].brightness == 70
+    assert not sim.lights["light.tree"].on  # not a wake light
+    _run(sim, at(6, 36, day=3), at(6, 55, day=3), focus=True)
+    assert sim.lights["light.lamp"].on and 30 <= sim.lights["light.lamp"].brightness <= 40
+    _run(sim, at(6, 55, day=3), at(7, 1, day=3), focus=True)
+    assert not sim.lights["light.lamp"].on
+    # nothing comes back while the sleeper is still in bed: no sunrise ramp, no first-motion lights
+    sim.sensors["binary_sensor.motion"] = True
+    _run(sim, at(7, 1, day=3), at(7, 5, day=3), focus=True)
+    sim.sensors["binary_sensor.motion"] = False
+    _run(sim, at(7, 5, day=3), at(8, 40, day=3), focus=True)
+    assert sim.res.mode is Mode.WAKE
+    assert not sim.lights["light.bed"].on and not sim.lights["light.lamp"].on and not sim.lights["light.tree"].on
+
+
+def test_early_morning_lights_return_when_the_focus_ends():
+    sim = _early_sim()
+    sim.sensors["sensor.desk_lux"] = 5.0  # a dark winter morning
+    _run(sim, at(6, 0, day=3), at(7, 40, day=3), focus=True)
+    assert not sim.lights["light.lamp"].on and not sim.lights["light.tree"].on
+    sim.tick(at(7, 40, day=3), focus=False)  # up before dull_start: the day starts now, not at 08:00
+    assert sim.res.mode is Mode.DULL
+    assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on
+
+
+def test_early_morning_manual_off_is_respected_until_the_sleeper_gets_up():
+    sim = _early_sim()
+    sim.sensors["sensor.desk_lux"] = 5.0
+    _run(sim, at(6, 20, day=3), at(6, 24, day=3), focus=True)
+    sim.human(at(6, 24, day=3), "light.bed", False, focus=True)
+    sim.human(at(6, 24, day=3) + timedelta(seconds=30), "light.lamp", False, focus=True)
+    _run(sim, at(6, 25, day=3), at(7, 30, day=3), focus=True)
+    assert not sim.lights["light.bed"].on and not sim.lights["light.lamp"].on
+    sim.tick(at(7, 30, day=3), focus=False)
+    assert sim.lights["light.lamp"].on  # a new mode: automatic again
+
+
+def test_early_morning_only_on_its_days_and_leaves_a_light_that_was_on_alone():
+    sim = _early_sim()
+    assert sim.tick(at(6, 30, day=5), focus=True).mode is Mode.SLEEP  # Saturday: the sunrise ramp as before
+    assert sim.tick(at(8, 0, day=5), focus=True).mode is Mode.WAKE and sim.lights["light.bed"].on
+    sim = _early_sim()
+    sim.lights["light.lamp"] = LightState(on=True, brightness=40, kelvin=2700)
+    _run(sim, at(6, 20, day=3), at(7, 2, day=3), focus=True)
+    assert sim.lights["light.lamp"].on and sim.lights["light.lamp"].brightness == 40
+
+
+def test_early_morning_hall_motion_works_before_the_cat_block_ends():
+    sim = _early_sim()
+    sim.sensors["binary_sensor.motion"] = True
+    sim.tick(at(6, 10, day=3), focus=True)
+    assert not sim.lights["light.hall"].on  # still the small hours
+    _run(sim, at(6, 20, day=3), at(6, 22, day=3), focus=True)
+    assert sim.lights["light.hall"].on
+
+
 # ----------------------------------------------------------------------------- passage
 
 def test_entrance_motion_light():

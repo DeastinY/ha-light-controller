@@ -14,7 +14,7 @@ current state get a command.
 - **Room kinds:**
   - `ambient` lights come on with dull mornings, dusk, the first motion of the morning, or when you leave
     your desk.
-  - `bedroom` runs a sunrise ramp.
+  - `bedroom` runs a sunrise ramp, or an early-morning fade on the days someone gets up before you (see below).
   - `passage` is a motion light that matches the brightness of the rest of the flat, with a nightlight
     and a block in the small hours.
   - `desk` follows desk presence, with a slow fade out and a ramp back up.
@@ -115,13 +115,28 @@ Paste one JSON document. Entities are examples.
 | mode | when | what happens |
 |---|---|---|
 | `away` | the person has been away for `away_delay_min` (unless someone else used a light) | everything off |
-| `wake` | from 30 min before the sunrise ramp until the Focus ends (at the latest 12:00) | bedroom ramp; first motion → `wake` lights |
+| `wake` | from 30 min before the sunrise ramp (or from `early_start`) until the Focus ends (at the latest 12:00) | bedroom ramp; first motion → `wake` lights. On early mornings: the fades above |
 | `sleep` | Focus on | everything off; no motion or desk light after 21:00 |
 | `beamer` | the projector is `on` | `beamer_off` lights off, the rest only dimmed; never switches on (except `beamer_bedtime`), desk lights included |
 | `wind_down` | 22:00 until the next morning | only dims to the curve's cap and warms |
 | `evening` | afternoon sun below 5° | `evening` lights on |
 | `dull` | daytime and the desk light sensor below `dull_lux` for 10 min | `dull` lights on |
 | `day` | otherwise | lights the controller switched on go off again |
+
+### Early mornings
+
+For a household where someone gets up before the main sleeper. Set `early_start` (for example `"06:20"`) in
+`settings` and, on the days in `early_days` (default Monday to Friday), the early morning replaces the sunrise ramp:
+
+1. at `early_start` the bedroom and every `wake` light fade in over `early_fade_in_min` (10) minutes, up to
+   `wake_flat_brightness`;
+2. the bedroom then fades out again over `early_bedroom_off_min` (5) minutes;
+3. the `wake` lights fade out over the `early_fade_out_min` (10) minutes before `early_leave` (`"07:00"`);
+4. after that everything stays off for as long as the Focus is on. When it ends, the day starts at once (`dull` or
+   `day`), also before `dull_start`.
+
+The motion light in a `passage` room works from `early_start`, also inside the small-hours block. Lights that were
+already on are left alone, and a light someone switches off stays off until the Focus ends.
 
 ## Development
 

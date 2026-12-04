@@ -39,7 +39,7 @@ def _settings_from(cls, d: dict[str, Any]):
             continue
         v = d[f.name]
         default = getattr(cls(), f.name)
-        if isinstance(default, time) and isinstance(v, str):
+        if (isinstance(default, time) or "time" in str(f.type)) and isinstance(v, str):
             h, m, *_ = (int(x) for x in v.split(":"))
             v = time(h, m)
         elif isinstance(default, frozenset):
@@ -77,6 +77,7 @@ class Controller:
         self.apply_config(options)
         self._own_contexts: deque[str] = deque(maxlen=500)
         self._own_until: dict[str, datetime] = {}
+        self._own_on: dict[str, bool] = {}  # what our last command wanted: on or off
         self._scene_contexts: dict[str, datetime] = {}
         self._scene_names: dict[str, str] = {}
         self._foreign: set[str] = set()
@@ -206,10 +207,12 @@ class Controller:
         ctx = new.context
         if ctx.id in self._own_contexts or (ctx.parent_id and ctx.parent_id in self._own_contexts):
             return
-        until = self._own_until.get(eid)
-        if until and dt_util.utcnow() < until:
-            return
         o, n = light_state(old), light_state(new)
+        until = self._own_until.get(eid)
+        if until and dt_util.utcnow() < until and ctx.user_id is None and n.on == self._own_on.get(eid, n.on):
+            # an echo of our own command (groups and slow fades lose the context). A change by a signed-in user, or
+            # one that flips the light against what we just asked for, is a person: fades must not swallow it.
+            return
         changed = (o.on != n.on
                    or (n.on and o.brightness is not None and n.brightness is not None and abs(o.brightness - n.brightness) > 3)
                    or (n.on and o.kelvin and n.kelvin and abs(o.kelvin - n.kelvin) > 150))
@@ -352,6 +355,7 @@ class Controller:
         until = dt_util.utcnow() + timedelta(seconds=ECHO_WINDOW_S + (c.look.transition or 0))
         for e in targets:
             self._own_until[e] = until
+            self._own_on[e] = c.look.on
         if not c.look.on:
             data: dict[str, Any] = {ATTR_ENTITY_ID: c.entity_id}
             if c.look.transition:

@@ -19,7 +19,7 @@ CONFIG = {
 LIGHT = {"supported_color_modes": ["color_temp"], "min_color_temp_kelvin": 2000, "max_color_temp_kelvin": 6500}
 
 
-async def _setup(hass: HomeAssistant) -> MockConfigEntry:
+async def _setup(hass: HomeAssistant, entry: MockConfigEntry | None = None) -> MockConfigEntry:
     hass.states.async_set("light.hall", "off", LIGHT)
     hass.states.async_set("light.lamp", "off", LIGHT)
     hass.states.async_set("binary_sensor.hall_motion", "off")
@@ -28,7 +28,7 @@ async def _setup(hass: HomeAssistant) -> MockConfigEntry:
     hass.states.async_set("binary_sensor.focus", "off")
     hass.states.async_set("media_player.beamer", "off")
     hass.states.async_set("sun.sun", "below_horizon", {"elevation": -20, "rising": False})
-    entry = MockConfigEntry(domain=DOMAIN, data={"config": json.dumps(CONFIG)}, unique_id=DOMAIN)
+    entry = entry or MockConfigEntry(domain=DOMAIN, data={"config": json.dumps(CONFIG)}, unique_id=DOMAIN)
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -118,3 +118,33 @@ async def test_panel_websocket_overview_journal_and_learning(hass, hass_ws_clien
     assert "light-controller" in hass.data["frontend_panels"]
     await hass.config_entries.async_unload(entry.entry_id)
     assert "light-controller" not in hass.data["frontend_panels"]
+
+
+async def test_switching_off_during_a_fade_is_a_person_not_an_echo(hass: HomeAssistant, freezer) -> None:
+    from datetime import time
+
+    freezer.move_to("2026-12-02 19:00:00+01:00")
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    async_mock_service(hass, "light", "turn_on")
+    cfg = {**CONFIG, "settings": {"early_start": "06:20", "early_days": ["mon"], "early_fade_in_min": 8}}
+    entry = MockConfigEntry(domain=DOMAIN, data={"config": json.dumps(cfg)}, unique_id=DOMAIN)
+    await _setup(hass, entry)
+    s = entry.runtime_data.settings
+    assert s.early_start == time(6, 20) and s.early_days == frozenset({"mon"}) and s.early_fade_in_min == 8
+
+    async def settle() -> None:
+        await hass.async_block_till_done()
+        freezer.tick(2)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.light_controller_living_room_live"}, blocking=True)
+    await settle()  # the controller has now asked for the lamp to be on
+    status = "sensor.light_controller_living_room_status"
+    hass.states.async_set("light.lamp", "on", {**LIGHT, "brightness": 128, "color_temp_kelvin": 2700})  # the light reports in
+    await settle()
+    assert hass.states.get(status).state == "auto"
+    hass.states.async_set("light.lamp", "off", LIGHT)  # wall switch, seconds after our command
+    await settle()
+    assert hass.states.get(status).state == "manual"
+    await hass.config_entries.async_unload(entry.entry_id)
