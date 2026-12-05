@@ -82,6 +82,7 @@ Paste one JSON document. Entities are examples.
   ],
   "inputs": {
     "person": "person.me",
+    "others": ["person.partner"],
     "focus": "binary_sensor.phone_focus",
     "beamer": "media_player.projector",
     "sun": "sun.sun",
@@ -154,6 +155,7 @@ already on are left alone, and a light someone switches off stays off until the 
   `passage` room keeps working.
 - `desk_settled_from` / `desk_settled_until` (for example `"09:00"` / `"17:00"`): the settling rule only works between
   these times. When the window ends while you sit at the desk, the faded lights come back as the mode wants them.
+  The rule only works while none of the people in `inputs.others` is home; when one comes home, the lights return.
 
 ## Development
 

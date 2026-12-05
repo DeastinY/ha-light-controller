@@ -153,6 +153,7 @@ class Inputs:
     sensors: dict[str, float | bool | None] = field(default_factory=dict)  # motion/lux/presence by entity
     foreign_changes: frozenset[str] = frozenset()  # lights changed by someone else since last tick
     scene_changes: dict[str, str] = field(default_factory=dict)  # light -> scene that changed it
+    others_home: bool = False  # one of the other people (inputs.others) is home
 
 
 @dataclass(frozen=True)

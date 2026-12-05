@@ -45,11 +45,13 @@ class Sim:
         self.st = EngineState()
         self.s = Settings()
 
-    def tick(self, now: datetime, *, home=True, focus=False, beamer=False, sun=-20.0, foreign=(), scenes=None, sunrise=time(8, 30)):
+    def tick(self, now: datetime, *, home=True, focus=False, beamer=False, sun=-20.0, foreign=(), scenes=None, sunrise=time(8, 30),
+             others=False):
         self.rooms = ROOMS
         self.last_inputs = Inputs(
             now=now, sun_elevation=sun, sun_rising=now.hour < 12, home=home, focus=focus, beamer=beamer, sunrise_full=sunrise,
-            lights=dict(self.lights), sensors=dict(self.sensors), foreign_changes=frozenset(foreign), scene_changes=scenes or {})
+            lights=dict(self.lights), sensors=dict(self.sensors), foreign_changes=frozenset(foreign), scene_changes=scenes or {},
+            others_home=others)
         res = self.res = step(ROOMS, self.s, CurveSettings(), self.last_inputs, self.st)
         for c in res.commands:
             old = self.lights[c.entity_id]
@@ -453,6 +455,23 @@ def test_settled_at_the_desk_only_inside_its_window():
     sim.tick(at(18, 5), sun=-10)
     sim.tick(at(18, 30), sun=-10)
     assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on  # evening: the flat stays lit
+
+
+
+def test_settled_at_the_desk_only_when_nobody_else_is_home():
+    from dataclasses import replace
+
+    sim = Sim()
+    sim.s = replace(sim.s, desk_settled_min=10)
+    sim.tick(at(18), sun=-10, others=True)
+    sim.sensors["binary_sensor.desk"] = True
+    sim.tick(at(18, 5), sun=-10, others=True)
+    sim.tick(at(18, 30), sun=-10, others=True)
+    assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on  # someone else is home: the flat stays lit
+    sim.tick(at(18, 31), sun=-10)
+    assert not sim.lights["light.lamp"].on  # they left: settled after all
+    sim.tick(at(18, 40), sun=-10, others=True)
+    assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on  # they came back: the lights return
 
 
 def test_learning_suggests_dropping_a_trigger_people_keep_undoing():

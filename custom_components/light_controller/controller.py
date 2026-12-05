@@ -114,7 +114,14 @@ class Controller:
         i = self.inputs
         ents |= {e for e in (i.get("person"), i.get("focus"), i.get("beamer"), i.get("sun", "sun.sun")) if e}
         ents |= set((i.get("sunrise_helpers") or {}).values())
+        ents |= set(self.others)
         return sorted(ents)
+
+    @property
+    def others(self) -> list[str]:
+        """The other people living here (inputs.others: one entity or a list)."""
+        o = self.inputs.get("others") or []
+        return [o] if isinstance(o, str) else list(o)
 
     async def async_start(self) -> None:
         self._unsubs.append(async_track_state_change_event(self.hass, self.watched, self._on_state))
@@ -293,6 +300,7 @@ class Controller:
             sensors=sensors,
             foreign_changes=foreign,
             scene_changes=scenes,
+            others_home=any(self._value(e) == "home" for e in self.others),
         )
 
     @callback
