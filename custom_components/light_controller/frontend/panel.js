@@ -462,11 +462,12 @@ class LightControllerPanel extends HTMLElement {
          ${rec?.daylight_h != null ? `Daylight: ${Math.floor(rec.daylight_h)} h ${String(Math.round((rec.daylight_h % 1) * 60)).padStart(2, "0")} min.` : ""} Pick a date to see another season or weekday.</p>`
       : `<h2>What actually happened on ${esc(lbl(this._dsel))}</h2><p class="small">Each light once a minute, the controller's mode on top and the inputs below it.
          Markers: <b class="mk you">●</b> ${esc(ov.person)} by hand, <b class="mk oth">●</b> someone else, <b class="mk sw">●</b> HomeKit / a switch, ◇ a scene. Dotted: unavailable.
-         ${rec && !(rec.modes || []).some(Boolean) ? "<br><b>Before the Light Controller ran:</b> only on/off was recorded, no modes or brightness." : ""}</p>`;
+         ${rec && !(rec.modes || []).some(Boolean) ? "<br><b>Before the Light Controller ran:</b> only on/off was recorded, no modes or brightness." : ""}
+         ${rec && rec.imported && (rec.modes || []).some(Boolean) ? "<br>Imported from the recorder: brightness only where the controller set it." : ""}</p>`;
     const body = !rec ? `<p class="muted">${this._err ? esc(this._err) : "Loading…"}</p>` : this._daySvg(rec, !plan, ov);
     const legend = `<div class="legend small">${["sleep", "wake", "day", "dull", "evening", "wind_down", "beamer", "away"].map((m) =>
       `<span><i style="background:${this._color(m)}"></i>${esc((rec?.mode_info || {})[m] || m)}</span>`).join("")}
-      <span>Colour: 2000 K <i class="kbar"></i> 6500 K</span><span><i class="hatch"></i>white / on-off only</span><span>Bar height = brightness</span></div>`;
+      <span>Colour: 2000 K <i class="kbar"></i> 6500 K</span><span><i class="hatch"></i>white / on-off only</span><span>Bar height = brightness</span><span><i class="unk"></i>on, brightness not recorded</span></div>`;
     return `<div class="card pad">${pick}${head}<div class="dayscroll">${body}</div>${legend}</div>`;
   }
 
@@ -524,7 +525,9 @@ class LightControllerPanel extends HTMLElement {
           let j = i + 1; while (j < v.length && key(v[j]) === key(v[i])) j++;
           const p = v[i], x0 = x(i), w = Math.max(1, x(j) - x0);
           if (p === -1) svg += `<line x1="${x0}" x2="${x0 + w}" y1="${y + ROW / 2}" y2="${y + ROW / 2}" class="unav"/>`;
-          else if (Array.isArray(p)) {
+          else if (Array.isArray(p) && p[0] == null) {  // on, brightness not recorded (imported days)
+            svg += `<rect class="tip unk" data-tip="${esc(`${names[e] || e}: on ${hm2(i)}–${hm2(j)} (brightness not recorded)`)}" x="${x0}" y="${y + 1}" width="${w}" height="${ROW - 2}" rx="2"/>`;
+          } else if (Array.isArray(p)) {
             const [b, k] = p, h = Math.max(3, (ROW * b) / 100);
             svg += `<rect class="tip lt" data-tip="${esc(`${names[e] || e}: ${hm2(i)}–${hm2(j)} · ${mi[md[i]] || md[i] || ""} · ${b}%${k ? ` · ${k} K` : ""}`)}" x="${x0}" y="${y + ROW - h}" width="${w}" height="${h}" rx="${j - i > 3 ? 2 : 0}" fill="${k ? kelvinColor(k) : "url(#hatch)"}"/>`;
           }
@@ -573,9 +576,11 @@ svg.day text{fill:var(--primary-text-color);font-size:12px}svg.day .ax,svg.day .
 svg.day .ml{fill:#191919;font-weight:600;pointer-events:none}svg.day .grid{stroke:var(--divider-color)}svg.day .track{fill:var(--secondary-background-color,rgba(127,127,127,.12))}
 svg.day .ctx{fill:var(--secondary-text-color);opacity:.55}svg.day .lt{stroke:rgba(120,100,60,.55);stroke-width:.75}svg.day .unav{stroke:var(--secondary-text-color);stroke-dasharray:2 3}
 svg.day .mk{stroke:var(--card-background-color);stroke-width:1.5}svg.day .mk.you,.mk.you{fill:#257de0;color:#257de0}svg.day .mk.oth,.mk.oth{fill:#f47230;color:#f47230}svg.day .mk.sw,.mk.sw{fill:var(--secondary-text-color);color:var(--secondary-text-color)}
+svg.day .unk{fill:transparent;stroke:var(--secondary-text-color);stroke-width:1;stroke-dasharray:3 2}
 svg.day .mks{fill:var(--card-background-color);stroke:var(--primary-text-color);stroke-width:1.5}
 .legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:10px;align-items:center}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:5px}
 .legend .kbar{width:90px;background:linear-gradient(90deg,#ff9329,#ffbe78,#ffefdc,#e8f0ff);border:1px solid var(--divider-color)}
+.legend .unk{border:1px dashed var(--secondary-text-color)}
 .legend .hatch{background:repeating-linear-gradient(45deg,var(--secondary-text-color) 0 2px,transparent 2px 5px)}
 :host{display:block;min-height:100vh;background:var(--primary-background-color);color:var(--primary-text-color);font-family:var(--paper-font-body1_-_font-family,system-ui,sans-serif);--r:12px}
 .top{display:flex;align-items:center;gap:12px;padding:8px 16px;background:var(--app-header-background-color,var(--primary-color));color:var(--app-header-text-color,#fff);position:sticky;top:0;z-index:2;flex-wrap:wrap}
