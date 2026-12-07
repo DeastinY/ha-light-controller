@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from .engine import _at, _early, _t, _wake_times, predicted_wake
-from .model import EngineState, Inputs, Look, Mode, RoomConfig, RoomKind, Settings
+from .model import EngineState, Inputs, Look, Mode, RoomConfig, Settings
 
 MODE_INFO: dict[str, tuple[str, str]] = {
     # mode: (title, what it does)

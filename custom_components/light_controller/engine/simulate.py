@@ -37,7 +37,8 @@ class Scenario:
 
 
 WEEKDAY = Scenario()
-WEEKEND = Scenario(up=9 * 60 + 30, desk=((11 * 60, 12 * 60),), walks=(9 * 60 + 35, 12 * 60 + 5, 14 * 60, 18 * 60, 19 * 60 + 30, 23 * 60 + 40))
+WEEKEND = Scenario(up=9 * 60 + 30, desk=((11 * 60, 12 * 60),),
+                   walks=(9 * 60 + 35, 12 * 60 + 5, 14 * 60, 18 * 60, 19 * 60 + 30, 23 * 60 + 40))
 
 
 @dataclass
@@ -95,7 +96,7 @@ def simulate(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, d: d
             rec["modes"].append(res.mode.value)
             for e, ls in lights.items():
                 rec["lights"][e].append([ls.brightness or 100, ls.kelvin if ls.color_temp else None] if ls.on else 0)
-            for n, v in zip(ctx_names, (focus, st.asleep, at_desk, walking)):
+            for n, v in zip(ctx_names, (focus, st.asleep, at_desk, walking), strict=True):
                 rec["ctx"][n].append(v)
         t += timedelta(minutes=1)
     rec["daylight_h"] = round(daylight[d], 2)

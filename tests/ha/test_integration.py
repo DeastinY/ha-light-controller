@@ -182,7 +182,8 @@ async def test_history_and_plan(hass: HomeAssistant, hass_ws_client, freezer) ->
     assert (await ws.receive_json())["result"]["modes"][12 * 60] == "day"
 
     old = {"date": "2026-12-01", "lights": {"light.lamp": [0] * 1440}, "modes": [None] * 1440, "ctx": {}, "ov": []}
-    await ws.send_json({"id": 5, "type": "light_controller/import_history", "days": [old, {**old, "date": "2030-12-09"}], "overwrite": True})
+    await ws.send_json({"id": 5, "type": "light_controller/import_history", "days": [old, {**old, "date": "2030-12-09"}],
+                         "overwrite": True})
     assert (await ws.receive_json())["result"]["stored"] == ["2026-12-01"]  # never today
     await ws.send_json({"id": 6, "type": "light_controller/history", "date": "2026-12-01"})
     assert (await ws.receive_json())["result"]["lights"]["light.lamp"][0] == 0

@@ -323,7 +323,8 @@ async def ws_history(hass: HomeAssistant, connection: websocket_api.ActiveConnec
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_simulate(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
-    from datetime import date as date_cls, time as time_cls
+    from datetime import date as date_cls
+    from datetime import time as time_cls
     from zoneinfo import ZoneInfo
 
     from .controller import light_state
