@@ -56,8 +56,8 @@ and off with the Sleep Focus (the Companion app's Focus sensor is on for every F
 ## Morning coffee
 
 With `inputs.coffee` (anything that is `on` while a coffee is made, e.g. the espresso machine's "shot running"), the
-bedroom light goes off (30 s fade) when the first coffee is made after this morning's sunrise ramp, before `wake_end`.
-Switching it on again by hand afterwards is respected.
+bedroom light goes off (30 s fade) when a coffee is made on a morning the sunrise ramp ran, before `wake_end`.
+Switching it on again by hand afterwards is respected until the next coffee.
 
 ## Light history
 
