@@ -29,7 +29,7 @@ current state get a command.
 
 The integration adds a **Lights** entry to the sidebar with four tabs:
 
-- **Right now**: the current mode in one sentence, the list of questions the controller asked to pick it (first “yes” wins), and every room and light with what the controller wants and why, in plain words. Each room shows whether it is automatic, hands off (someone changed it by hand) or following a scene, and can be switched between live and shadow mode.
+- **Right now**: the mode and why, with the inputs it depends on; **Control**: how many lights the controller fully controls, and for every light who has it (switched on by the controller, someone else's so only dimmed, idle, hands off, scene, own timer, shadow, unreachable); **Next change**: the next mode change or light switching, looked ahead from now with the engine (`engine/project.py`) assuming nothing else changes; a **Today** band (recorded so far, projected from now); the decision model (which mode, the modifiers in force such as settled at the desk or desk hours, and what the controller may do to a light); and every room and light, each with a click-open decision trace. Rooms can be switched between live and shadow mode.
 - **What happened**: a timeline of the modes, with the controller's changes and the changes people and scenes made per room (hover for the reason), plus an activity feed.
 - **Day by day**: one day per screen, every light as a lane over 24 hours (bar height = brightness, colour = colour
   temperature), the mode on top and the inputs (Focus, presence, projector, desk, motion) below, with markers for each

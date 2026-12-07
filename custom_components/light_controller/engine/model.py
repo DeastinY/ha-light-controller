@@ -217,7 +217,9 @@ class EngineState:
     curve_kelvin: int | None = None  # the curve's colour temperature at the previous tick
     wake_date: str | None = None  # date the wake ramp ran (once per day)
     wake_motion_date: str | None = None  # date the first-motion flat lights came on
-    adopt: bool = False  # no saved ownership after a start: take lights that are on as the mode wants as ours
+    adopt: bool = False  # first tick after a start: take lights that are on as the mode wants as ours
+    adopt_pending: set[str] = field(default_factory=set)  # lights still unavailable at that tick (adopted when they appear)
+    adopt_until: datetime | None = None
     rooms: dict[str, RoomState] = field(default_factory=dict)
 
 
@@ -229,3 +231,4 @@ class Result:
     commands: list[Command]
     targets: dict[str, tuple[Look | None, str]]  # light -> (wanted look or None = not managed now, why)
     next_tick_s: float
+    flags: dict[str, bool] = field(default_factory=dict)  # modifiers in force this tick (settled, desk_away)

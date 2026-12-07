@@ -115,6 +115,9 @@ class Controller:
         # which lights we switched on, and rooms a person or scene took over, survive a restart
         self._rooms_store: Store = Store(hass, 1, "light_controller.rooms")
         self._rooms_saved: dict | None = None
+        self.projection: dict | None = None  # what happens next if nothing else changes (engine/project.py)
+        self._projecting = False
+        self._projected_at: datetime | None = None
         self._last_inputs: Inputs | None = None
         self._scene_contexts: dict[str, datetime] = {}
         self._scene_names: dict[str, str] = {}
@@ -223,8 +226,8 @@ class Controller:
         from .engine.model import RoomState
 
         data = await self._rooms_store.async_load()
+        self.state.adopt = True  # also with a saved record: lights the mode wants on may have been switched on meanwhile
         if not data:
-            self.state.adopt = True  # nothing saved yet (first start of this version): adopt on the first tick
             return
         known = {r.room_id for r in self.rooms}
         for rid, d in (data.get("rooms") or {}).items():
@@ -433,6 +436,7 @@ class Controller:
             return
         self._save_sleep()
         self._save_rooms()
+        self._maybe_project(res)
         prev = self.last
         self.last = res
         try:
@@ -504,6 +508,40 @@ class Controller:
         for e in sensor_entities(self.rooms):
             snap[e] = self._value(e)
         return snap
+
+    def _maybe_project(self, res: Result) -> None:
+        """Refresh the look-ahead at most once a minute (and at once after a mode change), off the event loop."""
+        now = dt_util.utcnow()
+        stale = self._projected_at is None or now - self._projected_at >= timedelta(seconds=60) or (
+            self.last is not None and self.last.mode is not res.mode)
+        if self._projecting or not stale or self._last_inputs is None:
+            return
+        import copy
+        from dataclasses import replace
+
+        from .engine.project import project
+
+        self._projecting, self._projected_at = True, now
+        inp = replace(self._last_inputs, lights={e: self._light_state(e) for e in self.room_of})
+        st = copy.deepcopy(self.state)
+        lat, lon = self.hass.config.latitude, self.hass.config.longitude
+
+        async def run() -> None:
+            try:
+                out = await self.hass.async_add_executor_job(project, self.rooms, self.settings, self.curve, inp, st, lat, lon)
+                names = {e: self._name(e) for e in self.room_of}
+                for ev in out["events"]:
+                    for k in ("on", "off", "dim", "bright"):
+                        ev[k] = [{"entity_id": e, "name": names.get(e, e)} for e in ev[k]]
+                out["assumes"] = "if nothing else changes: presence, Focus and projector stay as they are and nobody touches a switch"
+                out["at"] = dt_util.now().isoformat()
+                self.projection = out
+            except Exception:  # the look-ahead must never break the controller
+                _LOGGER.exception("light controller projection failed")
+            finally:
+                self._projecting = False
+
+        self.hass.async_create_task(run())
 
     def _light_state(self, eid: str) -> LightState:
         ls = light_state(self.hass.states.get(eid))

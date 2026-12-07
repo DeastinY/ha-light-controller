@@ -794,3 +794,47 @@ def test_desk_light_follows_the_curve_colour_but_not_its_brightness():
     # later, warmer curve: only the colour changes, the brightness (presence's) stays
     res = run(at(16, 30), LightState(on=True, brightness=40, kelvin=cmd.look.kelvin), -3)
     assert res.commands and res.commands[0].look.brightness is None and res.commands[0].look.kelvin < cmd.look.kelvin
+
+
+def test_projection_finds_the_next_change_without_touching_the_live_state():
+    from dataclasses import replace
+
+    from engine.project import project
+
+    sim = Sim()
+    sim.daylight = 8.2
+    sim.s = replace(sim.s, desk_settled_min=10)
+    sim.sensors["binary_sensor.desk"] = True
+    sim.tick(at(11), sun=5)
+    assert sim.lights["light.lamp"].on
+    before = repr(sim.st)
+    out = project(ROOMS, sim.s, CurveSettings(), replace(sim.last_inputs, lights=dict(sim.lights)), sim.st, 50.78, 6.08,
+                  hours=8)
+    assert repr(sim.st) == before  # a copy was used
+    first = out["events"][0]
+    assert first["time"].startswith("2026-12-02T11:10") and set(first["off"]) >= {"light.lamp", "light.tree"}
+    assert any(m == "evening" for _, m in out["modes"])  # the sun sets within 8 h
+
+
+def test_adoption_waits_for_lights_that_come_up_late():
+    sim = Sim(light_lamp=LightState(available=False))
+    sim.daylight = 8.2
+    sim.st = EngineState(adopt=True)
+    sim.tick(at(10), sun=5)
+    assert "light.lamp" in sim.st.adopt_pending
+    sim.lights["light.lamp"] = LightState(on=True, brightness=100, kelvin=4000)
+    sim.tick(at(10, 1), sun=5)
+    assert "light.lamp" in sim.st.rooms["living"].auto_on and not sim.st.adopt_pending
+
+
+def test_desk_lights_that_presence_wants_on_are_ours_and_go_off_after_desk_hours():
+    from dataclasses import replace
+
+    sim = Sim(light_bar=LightState(on=True, brightness=100, color_temp=False))  # on before the controller (e.g. a restart)
+    sim.s = replace(sim.s, desk_until=time(17, 0))
+    sim.sensors["binary_sensor.desk"] = True
+    sim.sensors["sensor.desk_lux"] = 10.0
+    sim.tick(at(16, 50), sun=-2)
+    assert "light.bar" in sim.st.rooms["office"].auto_on
+    sim.tick(at(17, 1), sun=-4)
+    assert not sim.lights["light.bar"].on

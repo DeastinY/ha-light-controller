@@ -13,6 +13,18 @@ const STATUS = {
   scene: ["Scene", "A scene set the look. The controller keeps it, and only dims and warms it as the day goes on, until the mode changes."],
 };
 const RANGES = [["24 h", 24], ["3 days", 72], ["7 days", 168]];
+const CONTROL = {
+  own: ["Full control", "#2ea86b", "The controller switched it on: it sets it and switches it off when the mode no longer wants it."],
+  dim: ["Dim only", "#e3a21a", "Someone else switched it on: the controller leaves it on and only dims and warms it."],
+  idle: ["In control, idle", "#4a8fd6", "As the mode wants it; nothing to do."],
+  hands: ["Hands off", "#b06ad6", "Changed by hand: the controller leaves this room alone for now."],
+  scene: ["Scene", "#3fb5c9", "A scene set the look: kept, only dimmed and warmed until the mode changes."],
+  self: ["Own timer", "#8a96a5", "Has its own timer or app: not driven here."],
+  na: ["Unreachable", "#d9534f", "Unavailable in Home Assistant."],
+  shadow: ["Shadow", "#6b7480", "The room is in shadow mode: the controller only shows what it would do."],
+};
+const CONTROL_ORDER = ["own", "idle", "dim", "hands", "scene", "self", "shadow", "na"];
+const TRIGGER_LABEL = { wake: "wake-up", dull: "dark season", evening: "evening", desk_away: "desk away", beamer_bedtime: "projector bedtime" };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const hm = (d) => (d ? new Date(d).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
@@ -106,6 +118,7 @@ class LightControllerPanel extends HTMLElement {
     else if (act === "dstep") { this._stepDay(+t.dataset.v); }
     else if (act === "range") { this._range = +t.dataset.v; this._jr = null; this._load(false); }
     else if (act === "feed") { this._feed = t.dataset.v; this._render(); }
+    else if (act === "hl") { this._hl = this._hl === t.dataset.v ? null : t.dataset.v; this._render(); }
     else if (act === "toggle") { this._open.has(t.dataset.v) ? this._open.delete(t.dataset.v) : this._open.add(t.dataset.v); this._render(); }
     else if (act === "live") {
       await this._hass.callService("switch", t.dataset.on === "1" ? "turn_off" : "turn_on", { entity_id: t.dataset.v });
@@ -143,70 +156,184 @@ class LightControllerPanel extends HTMLElement {
 
   _now(ov) {
     const col = this._color(ov.mode);
-    const shadow = ov.rooms.filter((r) => !r.live).length;
-    const hero = `<section class="card hero" style="--mode:${col}">
-      <div class="badge"><ha-icon icon="${MODE_ICON[ov.mode] || "mdi:lightbulb"}"></ha-icon></div>
-      <div class="grow">
-        <div class="eyebrow">The flat is in</div>
-        <div class="mode">${esc(ov.mode_title)} <span class="since">since ${hm(ov.mode_since)}</span></div>
-        <p>${esc(ov.mode_does)}</p>
-        ${shadow ? `<p class="note">${shadow} room${shadow > 1 ? "s are" : " is"} in <b>shadow mode</b>: the controller only shows what it would do there.</p>` : ""}
+    const all = ov.rooms.flatMap((r) => r.lights);
+    const n = (k) => all.filter((l) => l.control === k).length;
+    const inCtl = n("own") + n("idle");
+    const hl = this._hl;
+    // mode
+    const ctxChips = (ov.context || []).map(([k, v]) => `<span class="n-chip">${esc(k)} <b>${esc(v)}</b></span>`).join("");
+    const mode = `<section class="card pad n-mode" style="--mode:${col}">
+      <div class="n-h">Mode</div>
+      <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:nowrap">
+        <div class="badge"><ha-icon icon="${MODE_ICON[ov.mode] || "mdi:lightbulb"}"></ha-icon></div>
+        <div class="grow">
+          <div class="mode">${esc(ov.mode_title)}</div>
+          <div class="muted">since ${hm(ov.mode_since)}</div>
+          <p>${esc((ov.ladder.find((r) => r.hit) || {}).text || "")} ${esc(ov.mode_does)}</p>
+        </div>
+        <div class="curve" title="Lights that follow the day use this colour and stay below this brightness">
+          <div class="swatch" style="background:${kelvinColor(ov.curve.kelvin)}"></div>
+          <div><b>${ov.curve.kelvin ?? "–"} K</b><br><span class="muted">max ${ov.curve.cap ?? "–"} %</span></div>
+        </div>
       </div>
-      <div class="curve" title="Lights that follow the day use this colour and stay below this brightness">
-        <div class="swatch" style="background:${kelvinColor(ov.curve.kelvin)}"></div>
-        <div><b>${ov.curve.kelvin ?? "–"} K</b><br><span class="muted">max ${ov.curve.cap ?? "–"} %</span></div>
+      <div class="n-chips">${ctxChips}</div>
+    </section>`;
+    // control
+    const bar = CONTROL_ORDER.map((k) => n(k) ? `<span title="${esc(CONTROL[k][0])}: ${n(k)}" style="width:${(n(k) / all.length) * 100}%;background:${CONTROL[k][1]}"></span>` : "").join("");
+    const legend = CONTROL_ORDER.filter((k) => n(k) || ["own", "dim", "idle"].includes(k)).map((k) => `
+      <button class="n-leg ${hl === k ? "on" : ""}" data-act="hl" data-v="${k}" title="${esc(CONTROL[k][2])}">
+        <i style="background:${CONTROL[k][1]}"></i>${esc(CONTROL[k][0])}<span class="c">${n(k)}</span></button>`).join("");
+    const stuck = all.filter((l) => l.control === "dim" && l.why.includes("settled at the desk"));
+    const warn = stuck.length ? `<div class="n-warn"><b>${stuck.length} light${stuck.length > 1 ? "s are" : " is"} on that the controller won't switch off.</b>
+      It wants ${stuck.length > 1 ? "them" : "it"} off (settled at the desk), but someone else switched ${stuck.length > 1 ? "them" : "it"} on, so it only dims: ${stuck.map((l) => esc(l.name)).join(", ")}.</div>` : "";
+    const control = `<section class="card pad">
+      <div class="n-h">Control</div>
+      <div><span class="n-big">${inCtl}</span> <span class="muted">of ${all.length} lights fully under control</span></div>
+      <div class="n-bar">${bar}</div>
+      <div class="n-legend">${legend}</div>${warn}
+    </section>`;
+    return `<div class="n-top">${mode}${control}${this._next(ov)}</div>
+      ${this._today(ov)}
+      <div class="n-model">
+        <section class="card pad">
+          <div class="n-h">1 · Which mode? <span class="muted" style="text-transform:none;letter-spacing:0">first “yes” wins</span></div>
+          <ol class="n-ladder">${ov.ladder.map((r) => `
+            <li class="${r.hit ? "hit" : r.checked ? "no" : "skip"}" style="--mode:${this._color(r.mode)}">
+              <span class="dot"></span><div><div class="t">${esc(r.title)}${r.hit ? ` <span class="n-win">ACTIVE</span>` : ""}</div>
+              <div class="x">${esc(r.checked ? r.text : "Not checked: a mode above already applies.")}</div></div></li>`).join("")}</ol>
+        </section>
+        <section class="card pad">
+          <div class="n-h">2 · Mode → modifiers → each light</div>
+          <div class="n-flow">
+            <div class="n-box"><h4>Mode switches on</h4>${Object.entries(ov.triggers).map(([k]) => {
+              const on = this._activeTriggers(ov).has(k);
+              return `<div class="n-r"><span class="${on ? "n-on" : "n-off"}">${esc(TRIGGER_LABEL[k] || k)}</span><span class="${on ? "n-on" : "muted"}">${on ? "active" : "–"}</span></div>`;
+            }).join("")}<div class="small" style="margin-top:6px">Each light lists which of these switch it on.</div></div>
+            <div class="n-arrow">→</div>
+            <div class="n-box"><h4>Modifiers</h4>${(ov.modifiers || []).map((m) => `
+              <div class="n-mod ${m.active ? "on" : ""}"><span class="sw"></span><div>${esc(m.title)}<div class="small">${esc(m.text)}</div></div></div>`).join("")}</div>
+            <div class="n-arrow">→</div>
+            <div class="n-box"><h4>Per light: what may it do?</h4>
+              ${[["Controller switched it on", "may switch off"], ["Someone else switched it on", "dim / warm only"], ["Changed by hand", "hands off ≤ 3 h"],
+                 ["Scene pressed", "scene = new base"], ["Own timer (self-managed)", "never touched"], ["Room in shadow mode", "only shows"]]
+                .map(([a, b]) => `<div class="n-r"><span>${a}</span><span class="muted">${b}</span></div>`).join("")}</div>
+          </div>
+          <div class="small">Click a light below for its full decision trace; click a Control entry above to highlight those lights.</div>
+        </section>
+      </div>
+      <div class="rooms">${ov.rooms.map((r) => this._room(r, ov)).join("")}</div>
+      <details class="card pad n-modes"><summary>All modes</summary>${this._legendModes(ov)}</details>`;
+  }
+
+  _activeTriggers(ov) {
+    const t = new Set();
+    if (ov.mode === "dull") t.add("dull");
+    if (ov.mode === "evening") t.add("evening");
+    if (ov.flags?.desk_away) t.add("desk_away");
+    return t;
+  }
+
+  _next(ov) {
+    const nx = ov.next;
+    if (!nx) return `<section class="card pad"><div class="n-h">Next change</div><p class="muted">Working it out…</p></section>`;
+    const ev = nx.events[0];
+    if (!ev) return `<section class="card pad"><div class="n-h">Next change</div><p>Nothing in the next 12 hours, ${esc(nx.assumes)}.</p></section>`;
+    const mins = Math.max(0, Math.round((new Date(ev.time) - Date.now()) / 60000));
+    const inn = mins < 60 ? `in ${mins} min` : `in ${Math.floor(mins / 60)} h ${mins % 60} min`;
+    const title = ov.modes.find((m) => m.mode === ev.mode)?.title;
+    const what = ev.mode ? `${title} starts` : ev.off.length && !ev.on.length ? "Lights go off" : ev.on.length && !ev.off.length ? "Lights come on" : "Lights change";
+    const names = (xs) => xs.map((x) => esc(x.name)).join(", ");
+    const rows = [["on", "▲", "on"], ["off", "▼", "off"], ["dim", "●", "dimmed"], ["bright", "●", "brighter"]]
+      .filter(([k]) => ev[k].length).map(([k, sym, w]) => `<li><span class="n-${k}">${sym}</span><span><b>${names(ev[k])}</b> — ${w}</span></li>`).join("");
+    const later = nx.events.slice(1, 4).map((e) => `<li><span class="muted">${hm(e.time)}</span><span>${e.mode ? esc(ov.modes.find((m) => m.mode === e.mode)?.title || e.mode) + " · " : ""}${
+      [["on", "on"], ["off", "off"], ["dim", "dimmed"], ["bright", "brighter"]].filter(([k]) => e[k].length).map(([k, w]) => `${e[k].length} ${w}`).join(", ")}</span></li>`).join("");
+    return `<section class="card pad">
+      <div class="n-h">Next change</div>
+      <div><span class="n-big">${hm(ev.time)}</span> <span class="muted">${inn}</span></div>
+      <div class="n-what">${esc(what)}</div>
+      <ul class="n-list">${rows}</ul>
+      ${later ? `<div class="small" style="margin-top:10px">Then</div><ul class="n-list">${later}</ul>` : ""}
+      <div class="small" style="margin-top:8px">Assumes ${esc(nx.assumes.replace(/^if /, ""))}.</div>
+    </section>`;
+  }
+
+  _today(ov) {
+    const now = new Date(ov.now);
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    const bands = (ov.today || []).map(([a, b, m]) => [a, Math.min(b, nowMin), m]);
+    // projected future, from the look-ahead
+    let cur = ov.mode, from = nowMin;
+    for (const [t, m] of ov.next?.modes || []) {
+      const d = new Date(t);
+      if (d.toDateString() !== now.toDateString()) break;
+      const mm = d.getHours() * 60 + d.getMinutes();
+      bands.push([from, mm, cur, true]); cur = m; from = mm;
+    }
+    bands.push([from, 1440, cur, true]);
+    const evs = (ov.next?.events || []).filter((e) => new Date(e.time).toDateString() === now.toDateString()).slice(0, 8);
+    const pct = (m) => (m / 1440) * 100;
+    const title = (m) => ov.modes.find((x) => x.mode === m)?.title || m;
+    return `<section class="card pad">
+      <div class="n-h">Today <span class="muted" style="text-transform:none;letter-spacing:0">recorded so far · projected from now</span></div>
+      <div class="n-tl">
+        ${bands.filter(([a, b]) => b > a).map(([a, b, m, fut]) => `<div class="n-band ${fut ? "fut" : ""}" style="left:${pct(a)}%;width:calc(${pct(b - a)}% - 2px);background:${this._color(m)}" title="${esc(title(m))} ${String(Math.floor(a / 60)).padStart(2, "0")}:${String(a % 60).padStart(2, "0")}">${b - a > 70 ? esc(title(m)) : ""}</div>`).join("")}
+        <div class="n-now" style="left:${pct(nowMin)}%"></div>
+        ${evs.map((e, i) => { const d = new Date(e.time), m = d.getHours() * 60 + d.getMinutes();
+          const lbl = e.mode ? title(e.mode) : [["on", "on"], ["off", "off"], ["dim", "dim"], ["bright", "up"]].filter(([k]) => e[k].length).map(([k, w]) => `${e[k].length} ${w}`).join(", ");
+          return `<div class="n-ev" style="left:${pct(m)}%;height:${i % 2 ? 24 : 10}px"></div><div class="n-evl" style="left:${pct(m)}%;top:${i % 2 ? 62 : 48}px">${hm(e.time)} ${esc(lbl)}</div>`; }).join("")}
+        <div class="n-hours">${[0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => `<span style="left:${(h / 24) * 100}%">${String(h).padStart(2, "0")}</span>`).join("")}</div>
       </div>
     </section>`;
-    const ladder = `<section class="card pad">
-      <h2>How the mode was chosen</h2>
-      <p class="muted">The controller asks these questions from top to bottom. The first “yes” wins; everything below it is not looked at.</p>
-      <ol class="ladder">${ov.ladder.map((r) => `
-        <li class="${r.hit ? "hit" : r.checked ? "no" : "skip"}" style="--mode:${this._color(r.mode)}">
-          <span class="dot"></span>
-          <span class="q">${esc(r.title)}?</span>
-          <span class="ans">${r.hit ? "Yes" : r.checked ? "No" : "–"}</span>
-          <span class="why">${esc(r.text)}</span>
-        </li>`).join("")}</ol>
-    </section>`;
-    const rooms = `<div class="rooms">${ov.rooms.map((r) => this._room(r)).join("")}</div>`;
-    return hero + `<div class="cols">${ladder}<div>${this._legendModes(ov)}</div></div>` + `<h2 class="sec">Rooms</h2>` + rooms;
   }
 
   _legendModes(ov) {
-    return `<section class="card pad"><h2>The modes</h2><ul class="modes">${ov.modes.map((m) => `
+    return `<ul class="modes">${ov.modes.map((m) => `
       <li class="${m.mode === ov.mode ? "cur" : ""}"><span class="chip" style="--mode:${this._color(m.mode)}"><ha-icon icon="${MODE_ICON[m.mode]}"></ha-icon>${esc(m.title)}</span>
-      <span class="muted">${esc(m.does)}</span></li>`).join("")}</ul></section>`;
+      <span class="muted">${esc(m.does)}</span></li>`).join("")}</ul>`;
   }
 
-  _room(r) {
+  _room(r, ov) {
     const [label, explain] = STATUS[r.status];
     const extra = r.status === "manual" ? ` Back to automatic at ${hm(r.manual_until)} or when the mode changes.` : r.status === "scene" ? ` Since ${hm(r.scene_since)}.` : "";
+    const ctl = r.lights.filter((l) => l.control === "own" || l.control === "idle").length;
     return `<section class="card room">
       <header>
         <h3>${esc(r.name)}</h3>
+        <span class="small">${ctl}/${r.lights.length} in control</span>
         <span class="status s-${r.status}" title="${esc(explain + extra)}">${label}</span>
         ${r.live_entity ? `<button class="live ${r.live ? "on" : ""}" data-act="live" data-v="${r.live_entity}" data-on="${r.live ? 1 : 0}"
           title="${r.live ? "Live: the controller switches these lights. Click for shadow mode." : "Shadow mode: only shows what it would do. Click to go live."}">${r.live ? "Live" : "Shadow"}</button>` : ""}
       </header>
       ${r.status !== "auto" ? `<p class="small">${esc(explain + extra)}</p>` : ""}
-      <ul class="lights">${r.lights.map((l) => this._light(l)).join("")}</ul>
+      <ul class="lights">${r.lights.map((l) => this._light(l, ov)).join("")}</ul>
     </section>`;
   }
 
-  _light(l) {
+  _light(l, ov) {
     const on = l.state === "on";
-    const glow = on ? kelvinColor(l.kelvin) : "transparent";
+    const gone = l.state === "unavailable" || l.state === "missing";
+    const glow = on ? (l.rgb ? `rgb(${l.rgb.join(",")})` : l.kelvin ? kelvinColor(l.kelvin) : "var(--primary-text-color)") : "transparent";
     const op = on ? 0.35 + 0.65 * ((l.brightness ?? 100) / 100) : 1;
-    const state = l.state === "unavailable" || l.state === "missing" ? "offline" : on ? `on${l.brightness != null ? ` · ${l.brightness} %` : ""}${l.kelvin ? ` · ${l.kelvin} K` : ""}` : "off";
-    const chips = [
-      ...l.on_in.map((t) => `<span class="mini">on: ${esc(t.replace("_", " "))}</span>`),
-      l.beamer_off ? `<span class="mini">off for projector</span>` : "",
-      l.self_managed ? `<span class="mini" title="Something else also switches it (its own app or timer); those changes are not counted as votes">self-managed</span>` : "",
-    ].join("");
-    return `<li>
-      <span class="bulb ${on ? "lit" : ""} ${state === "offline" ? "gone" : ""}" style="--glow:${glow};opacity:${op}"></span>
+    const state = gone ? "offline" : on ? `on${l.brightness != null ? ` · ${l.brightness} %` : ""}${l.kelvin ? ` · ${l.kelvin} K` : ""}` : "off";
+    const c = CONTROL[l.control] || CONTROL.idle;
+    const label = l.control === "dim" && l.can === "on/off" ? "Left on" : c[0];
+    const open = this._open.has("l:" + l.entity_id);
+    const dimmed = this._hl && this._hl !== l.control ? "n-dimmed" : "";
+    const kind = l.kind, reason = l.why.split(": ").slice(1).join(": ");
+    const trace = `<div class="n-trace">
+      <div><span class="k">mode</span>${esc(ov.mode_title)}</div>
+      <div><span class="k">wants</span>${esc(l.why === "-" ? "not managed" : `${kind}: ${reason}`)}</div>
+      <div><span class="k">who has it</span>${esc(c[2])}</div>
+      <div><span class="k">can set</span>${esc(l.can)}${l.colour_on_segments ? " (colour on the segments)" : ""}${l.follow_curve ? ", follows the day curve" : ""}</div>
+      <div class="fin"><span class="k">result</span>${esc(l.text)}</div>
+      ${l.on_in.length ? `<div><span class="k">on in</span>${l.on_in.map((t) => esc(TRIGGER_LABEL[t] || t)).join(", ")}${l.beamer_off ? " · off for the projector" : ""}</div>` : ""}
+    </div>`;
+    return `<li class="${dimmed}" data-act="toggle" data-v="l:${esc(l.entity_id)}" style="cursor:pointer;flex-wrap:wrap">
+      <span class="bulb ${on ? "lit" : ""} ${gone ? "gone" : ""}" style="--glow:${glow};opacity:${op}"></span>
       <div class="grow"><div class="ln"><b>${esc(l.name)}</b> <span class="muted">${state}</span></div>
-      <div class="small">${esc(l.text)}</div>${chips ? `<div>${chips}</div>` : ""}</div>
+      <div class="small">${esc(l.text)}</div></div>
+      <span class="n-ctl" style="--c:${c[1]}" title="${esc(c[2])}">${esc(label)}</span>
+      ${open ? trace : ""}
     </li>`;
   }
 
@@ -569,6 +696,52 @@ class LightControllerPanel extends HTMLElement {
 }
 
 const CSS = `
+.n-top{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,1fr);gap:16px}.n-top>.card{margin-bottom:16px}
+.n-model{display:grid;grid-template-columns:minmax(260px,330px) minmax(0,1fr);gap:16px}
+@media (max-width:1000px){.n-top,.n-model{grid-template-columns:1fr}}
+.n-h{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--secondary-text-color);font-weight:600;margin-bottom:10px}
+.n-mode{border-left:6px solid var(--mode)}
+.n-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.n-chip{font-size:12px;padding:3px 10px;border-radius:999px;background:var(--secondary-background-color);color:var(--secondary-text-color)}.n-chip b{color:var(--primary-text-color);font-weight:600}
+.n-big{font-size:38px;font-weight:700;font-variant-numeric:tabular-nums}
+.n-bar{display:flex;height:12px;border-radius:999px;overflow:hidden;margin:10px 0;background:var(--secondary-background-color)}.n-bar span{display:block;height:100%}
+.n-legend{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px}
+.n-leg{display:flex;align-items:center;gap:8px;font:inherit;font-size:13px;color:inherit;background:none;border:0;border-radius:6px;padding:3px 5px;cursor:pointer;text-align:left}
+.n-leg:hover,.n-leg.on{background:var(--secondary-background-color)}.n-leg i{width:10px;height:10px;border-radius:3px;flex:none}.n-leg .c{margin-left:auto;color:var(--secondary-text-color)}
+.n-warn{margin-top:12px;font-size:13px;line-height:1.4;background:color-mix(in srgb,#e3a21a 12%,transparent);border:1px solid color-mix(in srgb,#e3a21a 45%,transparent);border-radius:10px;padding:9px 11px}
+.n-what{font-size:16px;font-weight:600;margin:2px 0 6px}
+.n-list{list-style:none;padding:0;margin:4px 0 0;font-size:13px}.n-list li{display:flex;gap:8px;padding:2px 0}
+.n-on{color:#2ea86b;font-weight:600}.n-off{color:var(--secondary-text-color);text-decoration:line-through}.n-dim,.n-bright{color:#e3a21a}
+li .n-off{color:#d9534f;text-decoration:none}
+.n-tl{position:relative;height:94px}
+.n-band{position:absolute;top:6px;height:26px;border-radius:6px;font-size:11px;padding:6px 8px;white-space:nowrap;overflow:hidden;color:#191919;font-weight:600}
+.n-band.fut{opacity:.55;background-image:repeating-linear-gradient(135deg,rgba(255,255,255,.25) 0 6px,transparent 6px 12px)!important}
+.n-now{position:absolute;top:0;bottom:16px;width:2px;background:var(--primary-text-color)}
+.n-ev{position:absolute;top:36px;width:1px;background:var(--secondary-text-color)}
+.n-evl{position:absolute;font-size:10.5px;color:var(--secondary-text-color);transform:translateX(-50%);white-space:nowrap}
+.n-hours{position:absolute;left:0;right:0;bottom:0;height:14px}.n-hours span{position:absolute;font-size:10px;color:var(--secondary-text-color);transform:translateX(-50%)}
+.n-ladder{list-style:none;margin:0;padding:0}
+.n-ladder li{display:grid;grid-template-columns:18px 1fr;gap:10px;padding:7px 9px;border-radius:10px;position:relative}
+.n-ladder li .dot{width:12px;height:12px;border-radius:50%;margin-top:3px;border:2px solid var(--mode);background:var(--card-background-color);z-index:1}
+.n-ladder li::before{content:"";position:absolute;left:15px;top:22px;bottom:-8px;width:2px;background:var(--divider-color)}.n-ladder li:last-child::before{display:none}
+.n-ladder .t{font-weight:600;font-size:14px}.n-ladder .x{font-size:12.5px;color:var(--secondary-text-color);margin-top:2px}
+.n-ladder li.no .t{color:var(--secondary-text-color)}.n-ladder li.skip{opacity:.45}
+.n-ladder li.hit{background:color-mix(in srgb,var(--mode) 14%,transparent);outline:1px solid var(--mode)}.n-ladder li.hit .dot{background:var(--mode)}
+.n-win{font-size:10.5px;padding:1px 7px;border-radius:999px;background:var(--mode);color:#191919;font-weight:700;margin-left:4px}
+.n-flow{display:grid;grid-template-columns:1fr 28px 1fr 28px 1.25fr;margin-bottom:10px}
+@media (max-width:1000px){.n-flow{grid-template-columns:1fr}.n-arrow{transform:rotate(90deg)}}
+.n-box{background:var(--secondary-background-color);border-radius:12px;padding:12px 14px}.n-box h4{margin:0 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--secondary-text-color)}
+.n-arrow{display:grid;place-items:center;color:var(--secondary-text-color);font-size:18px}
+.n-r{display:flex;justify-content:space-between;gap:8px;font-size:13px;padding:3px 0}
+.n-mod{display:flex;gap:8px;font-size:13px;padding:4px 0}
+.n-mod .sw{width:28px;height:16px;border-radius:999px;background:var(--divider-color);flex:none;position:relative;margin-top:1px}
+.n-mod .sw::after{content:"";position:absolute;width:12px;height:12px;border-radius:50%;background:var(--secondary-text-color);top:2px;left:2px}
+.n-mod.on .sw{background:color-mix(in srgb,#2ea86b 45%,transparent)}.n-mod.on .sw::after{left:14px;background:#2ea86b}
+.n-ctl{font-size:11px;padding:2px 8px;border-radius:6px;font-weight:600;white-space:nowrap;align-self:center;color:var(--c);background:color-mix(in srgb,var(--c) 18%,transparent)}
+.n-trace{flex-basis:100%;margin:6px 0 2px 30px;font-size:12px;color:var(--secondary-text-color);border-left:2px solid var(--divider-color);padding-left:10px}
+.n-trace div{padding:2px 0}.n-trace .k{display:inline-block;width:80px;color:var(--secondary-text-color);opacity:.75}.n-trace .fin{color:var(--primary-text-color);font-weight:600}
+.n-dimmed{opacity:.25}
+.n-modes summary{cursor:pointer;font-weight:600}
 .dayrow{gap:6px;margin-bottom:12px}.chip{background:transparent;border:1px solid var(--divider-color);border-radius:16px;padding:4px 12px;font:inherit;font-size:13px;color:inherit;cursor:pointer}
 .chip.on{border-color:var(--primary-text-color);font-weight:600}.sep{width:12px}
 .plandate,.daypick{font:inherit;font-size:13px;padding:3px 6px;border:1px solid var(--divider-color);border-radius:8px;background:var(--card-background-color);color:inherit}

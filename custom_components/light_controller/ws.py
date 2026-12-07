@@ -1,6 +1,7 @@
 """Websocket commands for the panel: what the controller is doing and why, its journal, and learning.
 
-light_controller/overview                    the current mode with its reasoning, every room and light with a sentence
+light_controller/overview                    the current mode with its reasoning, every room and light with a sentence,
+                                             who controls each light, the modifiers in force and what happens next
 light_controller/journal   {hours}           mode changes, decisions and people's changes, each with a sentence
 light_controller/learning  {days}            suggestions with evidence, plus statistics of people's changes
 light_controller/suggestion {key, action}    accept | dismiss | restore a suggestion (accept edits the room config)
@@ -85,10 +86,18 @@ def ws_overview(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
             a = st.attributes if st else {}
             b = a.get("brightness")
             is_on = st.state == "on" if st is not None and st.state in ("on", "off") else None
+            control = _control(c, r, rs, lc, st, status)
+            ls = c._light_state(lc.entity_id)
+            rgb = a.get("rgb_color")
+            if lc.colour_companions:
+                rgb = next((cs.attributes.get("rgb_color") for cs in (hass.states.get(e) for e in lc.companions)
+                            if cs is not None and cs.state == "on"), rgb)
             lights.append({
+                "control": control, "can": "on/off" if not ls.dimmable else "brightness + colour" if ls.color_temp else "brightness",
+                "colour_on_segments": bool(lc.colour_companions),
                 "entity_id": lc.entity_id, "name": _name(hass, lc.entity_id),
                 "state": st.state if st else "missing", "brightness": round(b / 2.55) if b is not None else None,
-                "kelvin": a.get("color_temp_kelvin"), "rgb": a.get("rgb_color"),
+                "kelvin": ls.kelvin if ls.available else None, "rgb": rgb,
                 "why": why, "text": target_text(why, look, is_on), "kind": why.partition(":")[0],
                 "on_in": sorted(t.value for t in lc.on_in), "self_managed": lc.self_managed,
                 "follow_curve": lc.follow_curve, "beamer_off": lc.beamer_off,
@@ -108,7 +117,111 @@ def ws_overview(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
         "ladder": c.ladder, "person": c.person_name,
         "curve": {"kelvin": res.kelvin if res else None, "cap": res.brightness_cap if res else None},
         "triggers": TRIGGER_TEXT, "rooms": rooms,
+        "flags": res.flags if res else {}, "modifiers": _modifiers(c, res), "context": _context(hass, c),
+        "next": c.projection, "today": _today_modes(c),
     })
+
+
+CONTROL_TEXT = {
+    "own": "The controller switched it on: it sets it and switches it off when the mode no longer wants it.",
+    "dim": "Someone else switched it on: the controller leaves it on and only dims and warms it.",
+    "idle": "As the mode wants it; nothing to do.",
+    "hands": "Changed by hand: the controller leaves this room alone for now.",
+    "scene": "A scene set the look: kept, only dimmed and warmed until the mode changes.",
+    "self": "Has its own timer or app: not driven here.",
+    "na": "Unavailable in Home Assistant.",
+    "shadow": "The room is in shadow mode: the controller only shows what it would do.",
+}
+
+
+def _control(c, r, rs, lc, st, status: str) -> str:
+    """Who has this light right now (see CONTROL_TEXT)."""
+    if not c.live.get(r.room_id, False):
+        return "shadow"
+    if st is None or st.state not in ("on", "off"):
+        return "na"
+    if lc.self_managed:
+        return "self"
+    if status == "manual":
+        return "hands"
+    if status == "scene":
+        return "scene"
+    if st.state == "on":
+        return "own" if rs and (lc.entity_id in rs.auto_on or lc.entity_id in rs.held_on) else "dim"
+    return "idle"
+
+
+def _modifiers(c, res) -> list[dict]:
+    from .engine.engine import _between, _desk_day
+
+    s, now = c.settings, dt_util.now()
+    inp = c._last_inputs
+    flags = res.flags if res else {}
+    out = []
+    if s.desk_settled_min is not None:
+        window = f"{s.desk_settled_from:%H:%M}–{s.desk_settled_until:%H:%M}" if s.desk_settled_from and s.desk_settled_until else "daytime"
+        out.append({"key": "settled", "title": "Settled at the desk", "active": bool(flags.get("settled")),
+                    "text": f"at the desk ≥ {s.desk_settled_min} min, {window}, nobody else home → the other rooms fade out"})
+    out.append({"key": "desk_away", "title": "Desk away", "active": bool(flags.get("desk_away")),
+                "text": f"left the desk ≥ {s.desk_away_delay_min:g} min in the daytime → the rest of the flat gets bright"})
+    if s.desk_until is not None or s.desk_days:
+        hours = inp is not None and _desk_day(s, inp) and _between(now.time(), s.desk_from or now.time().min,
+                                                                    s.desk_until or now.time().max)
+        days = "Mon–Fri" if s.desk_days == frozenset({"mon", "tue", "wed", "thu", "fri"}) else ", ".join(sorted(s.desk_days))
+        until = f" until {s.desk_until:%H:%M}" if s.desk_until else ""
+        out.append({"key": "desk_hours", "title": "Desk hours", "active": bool(hours),
+                    "text": f"{days}{until}: the desk lights follow presence; afterwards only the evening light"})
+    cap = res.brightness_cap if res else 100
+    out.append({"key": "cap", "title": "Brightness cap", "active": cap < 100,
+                "text": f"wind-down / projector: lights stay below {cap} %" if cap < 100 else "wind-down / projector dimming"})
+    return out
+
+
+def _context(hass: HomeAssistant, c) -> list[list]:
+    """Short chips: the inputs the decisions depend on."""
+    i, out = c.inputs, []
+    person = hass.states.get(i.get("person") or "")
+    if person is not None:
+        out.append([person.name.split(" ")[0], "home" if person.state == "home" else "away"])
+    for e in c.others:
+        st = hass.states.get(e)
+        if st is not None:
+            out.append([st.name.split(" ")[0], "home" if st.state == "home" else "away"])
+    for r in c.rooms:
+        rs = c.state.rooms.get(r.room_id)
+        if r.presence_sensor and rs is not None:
+            if rs.occupied and rs.occupied_since:
+                m = int((dt_util.now() - rs.occupied_since).total_seconds() // 60)
+                out.append(["At the desk", f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} min"])
+            else:
+                out.append(["At the desk", "no"])
+    if i.get("focus"):
+        out.append(["Sleep Focus", "on" if c._value(i["focus"]) == "on" else "off"])
+    if i.get("beamer"):
+        out.append(["Projector", "on" if c._value(i["beamer"]) == "on" else "off"])
+    sun = hass.states.get(i.get("sun", "sun.sun"))
+    if sun is not None and sun.attributes.get("elevation") is not None:
+        out.append(["Sun", f"{round(sun.attributes['elevation'])}° {'rising' if sun.attributes.get('rising') else 'setting'}"])
+    if c.daylight_h is not None:
+        h = c.daylight_h
+        out.append(["Daylight", f"{int(h)} h {round((h % 1) * 60)} min"])
+    return out
+
+
+def _today_modes(c) -> list[list]:
+    """Today's modes so far as [start minute, end minute, mode] (from the light history)."""
+    day = c.history.today
+    if not day or day.get("date") != dt_util.now().date().isoformat():
+        return []
+    out: list[list] = []
+    for m, mode in enumerate(day.get("modes") or []):
+        if mode is None:
+            continue
+        if out and out[-1][2] == mode and out[-1][1] >= m - 5:
+            out[-1][1] = m + 1
+        else:
+            out.append([m, m + 1, mode])
+    return out
 
 
 def _read(c, name: str, hours: float) -> list[dict]:

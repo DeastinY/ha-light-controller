@@ -109,10 +109,18 @@ async def test_panel_websocket_overview_journal_and_learning(hass, hass_ws_clien
     assert ov["mode"] and ov["ladder"] and sum(r["hit"] for r in ov["ladder"]) == 1
     assert {r["room_id"] for r in ov["rooms"]} and all(lt["text"] for r in ov["rooms"] for lt in r["lights"])
     assert all(r["live_entity"].startswith("switch.light_controller_") for r in ov["rooms"])
-    await client.send_json({"id": 2, "type": "light_controller/journal", "hours": 24})
+    assert all(lt["control"] == "shadow" and lt["can"] for r in ov["rooms"] for lt in r["lights"])  # rooms start in shadow
+    assert ov["modifiers"] and any(k == "Sun" for k, _ in ov["context"]) and "flags" in ov and "today" in ov
+    await hass.async_block_till_done()  # the look-ahead runs in the executor after the first tick
+    await client.send_json({"id": 2, "type": "light_controller/overview"})
+    r9 = await client.receive_json()
+    assert "result" in r9, r9
+    nx = r9["result"]["next"]
+    assert nx is not None and "events" in nx and nx["assumes"]
+    await client.send_json({"id": 3, "type": "light_controller/journal", "hours": 24})
     jr = (await client.receive_json())["result"]
     assert jr["modes"] and jr["modes"][0]["why"]
-    await client.send_json({"id": 3, "type": "light_controller/learning"})
+    await client.send_json({"id": 4, "type": "light_controller/learning"})
     ln = (await client.receive_json())["result"]
     assert isinstance(ln["total"], int) and isinstance(ln["suggestions"], list)
     assert "light-controller" in hass.data["frontend_panels"]
@@ -229,7 +237,7 @@ async def test_ownership_survives_a_reload(hass: HomeAssistant, freezer, hass_st
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     st = entry.runtime_data.state
-    assert "light.lamp" in st.rooms["living"].auto_on and not st.adopt  # restored from the store, no adoption needed
+    assert "light.lamp" in st.rooms["living"].auto_on  # restored from the store
     await hass.config_entries.async_unload(entry.entry_id)
 
 

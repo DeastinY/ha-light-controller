@@ -637,21 +637,40 @@ def _clamp_k(k: int | None, ls: LightState) -> int | None:
     return max(ls.min_kelvin, min(ls.max_kelvin, k))
 
 
+ADOPT_WAIT = timedelta(minutes=10)
+
+
 def _adopt(ctx: Context) -> None:
-    """First tick after a start without saved ownership: a light that is on and that the mode wants on counts as
-    switched on by us, so the settle fade and the passage hold can take it back (instead of only dimming it)."""
+    """After a start: a light that is on and that the mode wants on counts as switched on by us, so the settle fade and
+    the passage hold can take it back (instead of only dimming it). Lights that come up a little after the start (still
+    unavailable at the first tick) are adopted when they appear, for up to ADOPT_WAIT."""
+    st, now = ctx.st, ctx.inp.now
+    first = st.adopt
+    if first:
+        st.adopt, st.adopt_until = False, now + ADOPT_WAIT
+        st.adopt_pending = set()
+    elif not st.adopt_pending or st.adopt_until is None or now > st.adopt_until:
+        st.adopt_pending = set()
+        return
     active = _active_triggers(ctx)
     for r in ctx.rooms:
-        rs = ctx.st.rooms[r.room_id]
+        rs = st.rooms[r.room_id]
         for lc in r.lights:
-            ls = ctx.inp.lights.get(lc.entity_id)
-            if lc.self_managed or ls is None or not ls.available or not ls.on or not (active & lc.on_in):
+            e = lc.entity_id
+            if not first and e not in st.adopt_pending:
+                continue
+            ls = ctx.inp.lights.get(e)
+            if ls is None or not ls.available:
+                if first:
+                    st.adopt_pending.add(e)
+                continue
+            st.adopt_pending.discard(e)
+            if lc.self_managed or not ls.on or not (active & lc.on_in):
                 continue
             if r.kind is RoomKind.AMBIENT:
-                rs.auto_on.add(lc.entity_id)
+                rs.auto_on.add(e)
             elif r.kind is RoomKind.PASSAGE:
-                rs.held_on.add(lc.entity_id)
-    ctx.st.adopt = False
+                rs.held_on.add(e)
 
 
 def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inputs, st: EngineState) -> Result:
@@ -712,7 +731,7 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
     st.curve_kelvin = kv
     cap = brightness_cap(now, cs)
     ctx = Context(rooms, s, cs, inp, st, mode, kv, cap, prev, _desk_away(rooms, s, inp, st, mode), _early(inp, s))
-    if st.adopt:
+    if st.adopt or st.adopt_pending:
         _adopt(ctx)
     ctx.settled = _desk_settled(rooms, s, inp, st, mode)
     for r in rooms:
@@ -742,6 +761,9 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
                 tg = Target("adjust", None, f"scene ({tg.reason})")
             look = _plan_light(ctx, r, lc, tg, soft)
             targets[lc.entity_id] = (tg.look, f"{tg.kind}: {tg.reason}")
+            if r.kind is RoomKind.DESK and tg.kind == "on" and inp.lights.get(lc.entity_id, LightState()).on \
+                    and not lc.self_managed:
+                rs.auto_on.add(lc.entity_id)  # a desk light that presence wants on is ours, whoever pressed the switch
             if look is None:
                 continue
             commands.append(Command(lc.entity_id, look, f"{mode.value}/{r.room_id}: {tg.kind} ({tg.reason})",
@@ -749,4 +771,5 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
             if look.on and not inp.lights[lc.entity_id].on and tg.kind in ("on", "set"):
                 rs.auto_on.add(lc.entity_id)
 
-    return Result(mode, kv, cap, commands, targets, FAST_TICK if ctx.fast else SLOW_TICK)
+    return Result(mode, kv, cap, commands, targets, FAST_TICK if ctx.fast else SLOW_TICK,
+                  {"settled": ctx.settled, "desk_away": ctx.desk_away})
