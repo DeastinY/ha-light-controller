@@ -463,10 +463,11 @@ class LightControllerPanel extends HTMLElement {
       : `<h2>What actually happened on ${esc(lbl(this._dsel))}</h2><p class="small">Each light once a minute, the controller's mode on top and the inputs below it.
          Markers: <b class="mk you">●</b> ${esc(ov.person)} by hand, <b class="mk oth">●</b> someone else, <b class="mk sw">●</b> HomeKit / a switch, <b class="mk rec">●</b> reconstructed from the old history (who is unknown), ◇ a scene. Dotted: unavailable.
          ${rec && !(rec.modes || []).some(Boolean) ? "<br><b>Before the Light Controller ran:</b> only on/off was recorded, no modes or brightness." : ""}
-         ${rec && rec.imported && (rec.modes || []).some(Boolean) ? "<br>Imported from the recorder: brightness only where the controller set it." : ""}</p>`;
+         ${rec && rec.imported && (rec.modes || []).some(Boolean) ? "<br>Imported from the recorder: brightness only where the controller set it." : ""}
+         ${rec && rec.labels && rec.labels.dull && (rec.modes || []).includes("dull") ? "<br>On this day dull/day still came from the office light sensor (the old rule), so it switches back and forth. Since v0.7.0 the season decides: one daytime mode per day." : ""}</p>`;
     const body = !rec ? `<p class="muted">${this._err ? esc(this._err) : "Loading…"}</p>` : this._daySvg(rec, !plan, ov);
     const legend = `<div class="legend small">${["sleep", "wake", "day", "dull", "evening", "wind_down", "beamer", "away"].map((m) =>
-      `<span><i style="background:${this._color(m)}"></i>${esc((rec?.mode_info || {})[m] || m)}</span>`).join("")}
+      `<span><i style="background:${this._color(m)}"></i>${esc({ ...(rec?.mode_info || {}), ...(rec?.labels || {}) }[m] || m)}</span>`).join("")}
       <span>Colour: 2000 K <i class="kbar"></i> 6500 K</span><span><i class="hatch"></i>white / on-off only</span><span>Bar height = brightness</span><span><i class="unk"></i>on, brightness not recorded</span></div>`;
     return `<div class="card pad">${pick}${head}<div class="dayscroll">${body}</div>${legend}</div>`;
   }
@@ -482,7 +483,7 @@ class LightControllerPanel extends HTMLElement {
     const ctx = Object.keys(rec.ctx || {});
     const rows = groups.reduce((n, g) => n + g[1].length, 0);
     const H = 52 + ctx.length * 13 + 14 + rows * (ROW + GAP) + groups.length * 16 + 8;
-    const mi = rec.mode_info || {};
+    const mi = { ...(rec.mode_info || {}), ...(rec.labels || {}) };
     let svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="day">
       <defs><pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="var(--card-background-color)"/><line x1="0" y1="0" x2="0" y2="5" stroke="var(--secondary-text-color)" stroke-width="1.6"/></pattern></defs>`;
     for (let h = 0; h <= 24; h += 2) svg += `<line x1="${x(h * 60)}" x2="${x(h * 60)}" y1="20" y2="${H}" class="grid"/><text x="${x(h * 60)}" y="13" text-anchor="middle" class="ax">${hm2(h * 60)}</text>`;
