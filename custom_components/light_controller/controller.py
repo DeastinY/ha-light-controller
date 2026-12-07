@@ -139,6 +139,7 @@ class Controller:
         self.curve = _settings_from(CurveSettings, options.get("curve", {}))
         self.room_of = {lc.entity_id: r.room_id for r in self.rooms for lc in r.lights}
         self.self_managed = {lc.entity_id for r in self.rooms for lc in r.lights if lc.self_managed}
+        self.activity_sensors = {r.activity_sensor for r in self.rooms if r.activity_sensor}
         self.colour_on = {lc.entity_id: lc.companions for r in self.rooms for lc in r.lights
                           if lc.colour_companions and lc.companions}
         for r in self.rooms:
@@ -410,6 +411,8 @@ class Controller:
                 sensors[e] = None
             elif v in ("on", "off"):
                 sensors[e] = v == "on"
+            elif e in self.activity_sensors:
+                sensors[e] = v == "active"  # active | idle | locked | asleep | off ...
             else:
                 try:
                     sensors[e] = float(v)

@@ -58,6 +58,7 @@ class RoomConfig:
     motion_sensor: str | None = None  # passage
     lux_sensor: str | None = None  # passage / desk
     presence_sensor: str | None = None  # desk
+    activity_sensor: str | None = None  # desk: the computer's input activity ("active" = someone is typing / moving the mouse)
 
 
 @dataclass(frozen=True)
@@ -120,7 +121,8 @@ class Settings:
     desk_lux: float = 300.0
     desk_empty_s: int = 30
     desk_fade_s: int = 270  # fade length after desk_empty_s
-    desk_ramp_s: int = 60
+    desk_ramp_s: int = 60  # back at the desk: ramp length; at most one fast tick = straight to the level with this transition
+    desk_activity_hold_s: int = 120  # input on the computer counts as being at the desk this long (then the presence sensor rules)
     # desk hours (optional): only between these times do the desk lights follow presence. Outside them the lights the
     # controller switched on go off and nothing comes on, except `evening_light` lights, which are on in the evening.
     desk_from: time | None = None
@@ -199,6 +201,9 @@ class RoomState:
     occupied_since: datetime | None = None
     empty_since: datetime | None = None
     stored: dict[str, int] = field(default_factory=dict)  # brightness before the fade
+    activity_prev: bool = False  # the activity sensor was active at the previous tick
+    activity_until: datetime | None = None  # input on the computer: at the desk until then, whatever the presence sensor says
+    by_activity: bool = False  # this arrival came from the computer (certainly a person: no on delay)
     ramp_from: dict[str, int] = field(default_factory=dict)
 
 

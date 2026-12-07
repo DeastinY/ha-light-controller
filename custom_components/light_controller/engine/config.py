@@ -39,6 +39,7 @@ def room_from_dict(d: dict[str, Any]) -> RoomConfig:
         motion_sensor=d.get("motion_sensor"),
         lux_sensor=d.get("lux_sensor"),
         presence_sensor=d.get("presence_sensor"),
+        activity_sensor=d.get("activity_sensor"),
     )
 
 
@@ -49,5 +50,5 @@ def rooms_from_list(items: list[dict[str, Any]]) -> tuple[RoomConfig, ...]:
 def sensor_entities(rooms: tuple[RoomConfig, ...]) -> set[str]:
     out: set[str] = set()
     for r in rooms:
-        out |= {e for e in (r.motion_sensor, r.lux_sensor, r.presence_sensor) if e}
+        out |= {e for e in (r.motion_sensor, r.lux_sensor, r.presence_sensor, r.activity_sensor) if e}
     return out

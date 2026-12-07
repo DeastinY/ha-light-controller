@@ -109,7 +109,7 @@ Paste one JSON document. Entities are examples.
       {"entity_id": "light.tree", "on_in": ["dull", "evening"], "beamer_off": true},
       {"entity_id": "light.string_lights", "on_in": ["evening"], "follow_curve": false, "off_at": "23:30"}]},
     {"room_id": "office", "name": "Desk", "kind": "desk",
-     "presence_sensor": "binary_sensor.desk_presence", "lux_sensor": "sensor.desk_illuminance",
+     "presence_sensor": "binary_sensor.desk_presence", "lux_sensor": "sensor.desk_illuminance", "activity_sensor": "sensor.pc_presence",
      "lights": [{"entity_id": "light.desk_bar", "follow_curve": false},
                 {"entity_id": "light.desk_plug", "follow_curve": false, "on_delay_s": 120}]}
   ],
@@ -186,6 +186,12 @@ flat stays in `sleep` until the Focus ends, even if someone walks past the motio
 
 ### Desk hours and settling in
 
+- `activity_sensor` (desk room, e.g. a sensor that is `active` while the computer gets keyboard/mouse input): input
+  after a pause counts as sitting down at once, before the presence sensor notices, for `desk_activity_hold_s` (120 s);
+  after that the presence sensor decides again, so leaving is detected as fast as before. Such an arrival skips the
+  `on_delay_s` of a light (the delay is there against pets, and typing is a person).
+- `desk_ramp_s` (60): coming back during or after the fade, the lights ramp up over this time. At most 15 s (one fast
+  tick) means straight back to the level, with this many seconds of transition.
 - `desk_from` / `desk_until` (for example `"desk_until": "17:00"`): only between these times do the desk lights follow
   presence. Outside them the lights the controller switched on go off and sitting down switches nothing on. A light
   marked `evening_light` is the exception: it is on while the mode is `evening`, presence never switches it off,

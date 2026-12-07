@@ -469,7 +469,14 @@ def _passage(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
 def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
     s, inp, now = ctx.s, ctx.inp, ctx.inp.now
     t = _t(now)
-    occupied = bool(inp.sensors.get(room.presence_sensor)) if room.presence_sensor else False
+    present = bool(inp.sensors.get(room.presence_sensor)) if room.presence_sensor else False
+    active = bool(room.activity_sensor and inp.sensors.get(room.activity_sensor) is True)
+    if active and not rs.activity_prev and not present:
+        # input on the computer after a pause: that is a person sitting down, before the presence sensor notices
+        rs.activity_until = now + timedelta(seconds=s.desk_activity_hold_s)
+        rs.by_activity = not rs.occupied
+    rs.activity_prev = active
+    occupied = present or (rs.activity_until is not None and now < rs.activity_until)
     lux = inp.sensors.get(room.lux_sensor) if room.lux_sensor else None
     states = {lc.entity_id: inp.lights.get(lc.entity_id, LightState(available=False)) for lc in room.lights}
     dimmables = [lc for lc in room.lights if states[lc.entity_id].dimmable]
@@ -483,6 +490,7 @@ def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
         rs.empty_since = None
     elif not occupied and rs.occupied:
         rs.occupied, rs.empty_since, rs.ramp_from = False, now, {}
+        rs.by_activity = False
     elif rs.empty_since is None and not occupied and rs.occupied_since is None:
         rs.empty_since = now  # first tick after start
 
@@ -519,7 +527,9 @@ def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
                     for lc in room.lights}
         since = (now - rs.occupied_since).total_seconds() if rs.occupied_since else 1e9
         ramping = bool(rs.ramp_from)
-        p_ramp = min(since / s.desk_ramp_s, 1.0)
+        quick = s.desk_ramp_s <= FAST_TICK  # straight back to the level, with the ramp length as the transition
+        p_ramp = 1.0 if quick else min(since / s.desk_ramp_s, 1.0)
+        certain = active or rs.by_activity  # someone uses the computer: no on delay (the delay is against the cats)
         for lc in room.lights:
             e = lc.entity_id
             if states[e].dimmable:
@@ -529,15 +539,15 @@ def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
                     if blocked and b0 == 0:
                         out[e] = Target("adjust", None, "desk ramp: off light stays off at night")
                         continue
-                    out[e] = Target("set", Look(True, max(1, round(b0 + (goal - b0) * p_ramp * p_ramp)), None, FAST_TICK / 3),
-                                    "desk ramp")
-                    ctx.fast = True
+                    out[e] = Target("set", Look(True, max(1, round(b0 + (goal - b0) * p_ramp * p_ramp)), None,
+                                              max(1, s.desk_ramp_s) if quick else FAST_TICK / 3), "desk ramp")
+                    ctx.fast = ctx.fast or not quick
                 else:
                     out[e] = Target("on", Look(True, goal, ctx.kelvin if lc.follow_curve else None), "at the desk")
             else:
                 if ramping and p_ramp < 1:
                     out[e] = Target("adjust", None, "desk ramp")
-                elif since >= lc.on_delay_s:
+                elif since >= lc.on_delay_s or certain:
                     out[e] = Target("on", Look(True), "at the desk")
                 else:
                     out[e] = Target("adjust", None, f"on after {lc.on_delay_s}s")

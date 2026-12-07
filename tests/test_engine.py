@@ -866,3 +866,54 @@ def test_our_light_follows_the_curve_even_when_far_off_it():
     sim.lights["light.lamp"] = LightState(on=True, brightness=100, kelvin=k + 1200)  # e.g. a WLED segment left cold
     res = sim.tick(at(11, 5), sun=5)
     assert any(c.entity_id == "light.lamp" and c.look.kelvin is not None and abs(c.look.kelvin - k) < 200 for c in res.commands)
+
+
+def _desk_sim(**kw):
+    from dataclasses import replace
+
+    from engine.config import rooms_from_list as rfl
+
+    sim = Sim()
+    sim.daylight = 12.0
+    rooms = rfl([{"room_id": "office", "kind": "desk", "presence_sensor": "binary_sensor.desk", "lux_sensor": "sensor.desk_lux",
+                  "activity_sensor": "sensor.pc", "lights": [{"entity_id": "light.bar", "follow_curve": False},
+                                                             {"entity_id": "light.plug", "follow_curve": False, "on_delay_s": 120}]}])
+    global ROOMS
+    old, ROOMS = ROOMS, rooms
+    sim.s = replace(sim.s, **kw)
+    sim.sensors.update({"binary_sensor.desk": False, "sensor.desk_lux": 10.0, "sensor.pc": False})
+    return sim, old
+
+
+def test_input_on_the_computer_switches_the_desk_on_at_once_and_skips_the_delay():
+    global ROOMS
+    sim, old = _desk_sim()
+    try:
+        sim.tick(at(10), sun=5)
+        assert not sim.lights["light.bar"].on
+        sim.sensors["sensor.pc"] = True  # a key press; the presence sensor has not noticed yet
+        sim.tick(at(10, 0) + timedelta(seconds=5), sun=5)
+        assert sim.lights["light.bar"].on and sim.lights["light.plug"].on  # the plug skips its 120 s delay
+        sim.tick(at(10, 3), sun=5)  # the hold ran out and the presence sensor never saw anyone
+        sim.tick(at(10, 10), sun=5)
+        assert not sim.lights["light.bar"].on  # leaving is still the presence sensor's call
+    finally:
+        ROOMS = old
+
+
+def test_quick_return_goes_straight_back_to_the_level():
+    global ROOMS
+    sim, old = _desk_sim(desk_ramp_s=3)
+    try:
+        sim.sensors["binary_sensor.desk"] = True
+        sim.tick(at(10), sun=5)
+        sim.sensors["binary_sensor.desk"] = False
+        sim.tick(at(10, 1), sun=5)
+        sim.tick(at(10, 3), sun=5)  # fading
+        assert sim.lights["light.bar"].brightness < 100
+        sim.sensors["binary_sensor.desk"] = True
+        res = sim.tick(at(10, 3) + timedelta(seconds=20), sun=5)
+        assert sim.lights["light.bar"].brightness == 100
+        assert any(c.entity_id == "light.bar" and c.look.transition == 3 for c in res.commands)
+    finally:
+        ROOMS = old
