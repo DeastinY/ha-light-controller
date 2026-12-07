@@ -447,6 +447,30 @@ def test_settled_at_the_desk_leaves_lights_alone_that_someone_else_set():
     assert sim.lights["light.lamp"].on and not sim.lights["light.tree"].on
 
 
+def test_restart_without_saved_ownership_adopts_the_lights_the_mode_wants_on():
+    from dataclasses import replace
+
+    sim = Sim()
+    sim.daylight = 8.2
+    sim.s = replace(sim.s, desk_settled_min=10)
+    sim.tick(at(9), sun=5)
+    assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on
+    sim.st = EngineState(adopt=True)  # HA restart, nothing saved: the controller forgot it switched them on
+    sim.sensors["binary_sensor.desk"] = True
+    sim.tick(at(10, 23), sun=5)
+    assert sim.st.rooms["living"].auto_on == {"light.lamp", "light.tree"}
+    sim.tick(at(10, 34), sun=5)
+    assert not sim.lights["light.lamp"].on and not sim.lights["light.tree"].on
+
+
+def test_restart_adoption_skips_lights_the_mode_does_not_want():
+    sim = Sim(light_twinkly=LightState(on=True, color_temp=False))  # evening-only light, on at 10:00: someone's choice
+    sim.daylight = 8.2
+    sim.st = EngineState(adopt=True)
+    sim.tick(at(10), sun=5)
+    assert "light.twinkly" not in sim.st.rooms["living"].auto_on and not sim.st.adopt
+
+
 def test_settled_at_the_desk_only_inside_its_window():
     from dataclasses import replace
 

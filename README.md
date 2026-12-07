@@ -196,7 +196,9 @@ flat stays in `sleep` until the Focus ends, even if someone walks past the motio
 - `desk_settled_min` (for example `10`): after this many minutes at the desk, the lights the controller switched on
   in the other rooms fade out over `desk_settled_fade_s` (120 s). They return once the desk has been empty for
   `desk_empty_s`. Lights someone else switched on, and rooms set by a scene, are left alone; the motion light in a
-  `passage` room keeps working.
+  `passage` room keeps working. Which lights the controller switched on (and which rooms a person or a scene took
+  over) is kept across restarts; on the very first start without that record, a light that is on while the mode wants
+  it on counts as switched on by the controller.
 - `desk_settled_from` / `desk_settled_until` (for example `"09:00"` / `"17:00"`): the settling rule only works between
   these times. When the window ends while you sit at the desk, the faded lights come back as the mode wants them.
   The rule only works in daytime (`day`/dark season, not in the evening) and while none of the people in `inputs.others` is home; when one comes home, the lights return.

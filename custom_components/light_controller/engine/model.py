@@ -216,6 +216,7 @@ class EngineState:
     curve_kelvin: int | None = None  # the curve's colour temperature at the previous tick
     wake_date: str | None = None  # date the wake ramp ran (once per day)
     wake_motion_date: str | None = None  # date the first-motion flat lights came on
+    adopt: bool = False  # no saved ownership after a start: take lights that are on as the mode wants as ours
     rooms: dict[str, RoomState] = field(default_factory=dict)
 
 

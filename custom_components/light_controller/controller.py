@@ -84,6 +84,9 @@ class Controller:
         self._sent: dict[str, tuple[tuple, datetime]] = {}  # last command per light, to drop identical repeats
         self._sleep_store: Store = Store(hass, 1, "light_controller.sleep")  # tonight's sleep onset survives a restart
         self._sleep_saved: tuple | None = None
+        # which lights we switched on, and rooms a person or scene took over, survive a restart
+        self._rooms_store: Store = Store(hass, 1, "light_controller.rooms")
+        self._rooms_saved: dict | None = None
         self._last_inputs: Inputs | None = None
         self._scene_contexts: dict[str, datetime] = {}
         self._scene_names: dict[str, str] = {}
@@ -149,6 +152,7 @@ class Controller:
         await self.journal.async_start()
         await self.history.async_start()
         await self._load_sleep()
+        await self._load_rooms()
         self._seed()
         await self._seed_away_from_history()
         self._tick()
@@ -185,6 +189,40 @@ class Controller:
             self.state.asleep = focus is not None and focus.state == "on"
         self._sleep_saved = (self.state.sleep_start, self.state.sleep_kept, self.state.asleep)
 
+    async def _load_rooms(self) -> None:
+        from .engine.model import RoomState
+
+        data = await self._rooms_store.async_load()
+        if not data:
+            self.state.adopt = True  # nothing saved yet (first start of this version): adopt on the first tick
+            return
+        known = {r.room_id for r in self.rooms}
+        for rid, d in (data.get("rooms") or {}).items():
+            if rid not in known:
+                continue
+            rs = self.state.rooms.setdefault(rid, RoomState())
+            rs.auto_on = set(d.get("auto_on") or [])
+            rs.held_on = set(d.get("held_on") or [])
+            for key in ("manual_since", "scene_since"):
+                t = dt_util.parse_datetime(d.get(key) or "")
+                setattr(rs, key, dt_util.as_local(t) if t else None)
+        self._rooms_saved = self._rooms_snapshot()
+
+    def _rooms_snapshot(self) -> dict:
+        def iso(t: datetime | None) -> str | None:
+            return t.isoformat() if t else None
+
+        return {"rooms": {rid: {"auto_on": sorted(rs.auto_on), "held_on": sorted(rs.held_on),
+                                "manual_since": iso(rs.manual_since), "scene_since": iso(rs.scene_since)}
+                          for rid, rs in self.state.rooms.items()}}
+
+    def _save_rooms(self) -> None:
+        snap = self._rooms_snapshot()
+        if snap == self._rooms_saved:
+            return
+        self._rooms_saved = snap
+        self._rooms_store.async_delay_save(lambda: snap, 5)
+
     def _save_sleep(self) -> None:
         now = (self.state.sleep_start, self.state.sleep_kept, self.state.asleep)
         if now == self._sleep_saved:
@@ -215,6 +253,7 @@ class Controller:
                 rs.occupied_since, rs.empty_since = (since, None) if rs.occupied else (None, since)
 
     async def async_stop(self) -> None:
+        await self._rooms_store.async_save(self._rooms_snapshot())
         await self.journal.async_stop()
         await self.history.async_stop()
         for u in self._unsubs:
@@ -363,6 +402,7 @@ class Controller:
             self._timer = async_call_later(self.hass, 60, self._timer_cb)
             return
         self._save_sleep()
+        self._save_rooms()
         prev = self.last
         self.last = res
         try:

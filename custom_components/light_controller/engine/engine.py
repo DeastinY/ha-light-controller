@@ -636,6 +636,23 @@ def _clamp_k(k: int | None, ls: LightState) -> int | None:
     return max(ls.min_kelvin, min(ls.max_kelvin, k))
 
 
+def _adopt(ctx: Context) -> None:
+    """First tick after a start without saved ownership: a light that is on and that the mode wants on counts as
+    switched on by us, so the settle fade and the passage hold can take it back (instead of only dimming it)."""
+    active = _active_triggers(ctx)
+    for r in ctx.rooms:
+        rs = ctx.st.rooms[r.room_id]
+        for lc in r.lights:
+            ls = ctx.inp.lights.get(lc.entity_id)
+            if lc.self_managed or ls is None or not ls.available or not ls.on or not (active & lc.on_in):
+                continue
+            if r.kind is RoomKind.AMBIENT:
+                rs.auto_on.add(lc.entity_id)
+            elif r.kind is RoomKind.PASSAGE:
+                rs.held_on.add(lc.entity_id)
+    ctx.st.adopt = False
+
+
 def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inputs, st: EngineState) -> Result:
     now = inp.now
     for r in rooms:
@@ -694,6 +711,8 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
     st.curve_kelvin = kv
     cap = brightness_cap(now, cs)
     ctx = Context(rooms, s, cs, inp, st, mode, kv, cap, prev, _desk_away(rooms, s, inp, st, mode), _early(inp, s))
+    if st.adopt:
+        _adopt(ctx)
     ctx.settled = _desk_settled(rooms, s, inp, st, mode)
     for r in rooms:
         if r.kind is RoomKind.DESK:

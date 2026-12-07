@@ -209,3 +209,45 @@ async def test_same_command_is_not_hammered(hass: HomeAssistant, freezer) -> Non
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert sum(c.data["entity_id"] == "light.lamp" for c in on) == 2  # after a minute it tries again
+
+
+async def test_ownership_survives_a_reload(hass: HomeAssistant, freezer, hass_storage) -> None:
+    freezer.move_to("2026-12-02 19:00:00+01:00")
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    async_mock_service(hass, "light", "turn_on")
+    entry = await _setup(hass)
+    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.light_controller_living_room_live"}, blocking=True)
+    await hass.async_block_till_done()
+    freezer.tick(2)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert "light.lamp" in entry.runtime_data.state.rooms["living"].auto_on
+    hass.states.async_set("light.lamp", "on", {**LIGHT, "brightness": 255, "color_temp_kelvin": 2700})
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert hass_storage["light_controller.rooms"]["data"]["rooms"]["living"]["auto_on"] == ["light.lamp"]
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    st = entry.runtime_data.state
+    assert "light.lamp" in st.rooms["living"].auto_on and not st.adopt  # restored from the store, no adoption needed
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_first_start_without_a_store_adopts(hass: HomeAssistant, freezer) -> None:
+    freezer.move_to("2026-12-02 19:00:00+01:00")
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    hass.states.async_set("light.lamp", "on", {**LIGHT, "brightness": 255, "color_temp_kelvin": 2700})
+    entry = MockConfigEntry(domain=DOMAIN, data={"config": json.dumps(CONFIG)}, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    hass.states.async_set("light.hall", "off", LIGHT)
+    hass.states.async_set("binary_sensor.hall_motion", "off")
+    hass.states.async_set("sensor.hall_lux", "3")
+    hass.states.async_set("person.me", "home")
+    hass.states.async_set("binary_sensor.focus", "off")
+    hass.states.async_set("media_player.beamer", "off")
+    hass.states.async_set("sun.sun", "below_horizon", {"elevation": -20, "rising": False})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    st = entry.runtime_data.state
+    assert "light.lamp" in st.rooms["living"].auto_on and not st.adopt
+    await hass.config_entries.async_unload(entry.entry_id)
