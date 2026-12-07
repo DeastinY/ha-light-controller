@@ -186,6 +186,7 @@ class Controller:
         await self.history.async_start()
         await self._load_sleep()
         await self._load_rooms()
+        await self._load_adopt_hint()
         self._seed()
         await self._seed_away_from_history()
         self._tick()
@@ -240,6 +241,23 @@ class Controller:
                 t = dt_util.parse_datetime(d.get(key) or "")
                 setattr(rs, key, dt_util.as_local(t) if t else None)
         self._rooms_saved = self._rooms_snapshot()
+
+    async def _load_adopt_hint(self) -> None:
+        """Who switched each light on last (past day of the journal): the controller or a scene -> ours, a person -> not."""
+        def work() -> dict[str, bool]:
+            events = [(r["time"], r["light"], r.get("on") is True)
+                      for r in self.journal.read("decisions", 1) if r.get("live") and "light" in r]
+            events += [(r["time"], r["light"], r.get("kind") == "scene" and r.get("to") == "on")
+                       for r in self.journal.read("overrides", 1) if "light" in r]
+            hint: dict[str, bool] = {}
+            for _t, light, ours in sorted(events, key=lambda x: x[0]):
+                hint[light] = ours
+            return hint
+
+        try:
+            self.state.adopt_hint = await self.hass.async_add_executor_job(work)
+        except Exception:  # a hint only
+            _LOGGER.debug("no adoption hint from the journal", exc_info=True)
 
     def _rooms_snapshot(self) -> dict:
         def iso(t: datetime | None) -> str | None:

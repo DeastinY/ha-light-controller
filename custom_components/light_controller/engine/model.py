@@ -220,6 +220,7 @@ class EngineState:
     adopt: bool = False  # first tick after a start: take lights that are on as the mode wants as ours
     adopt_pending: set[str] = field(default_factory=set)  # lights still unavailable at that tick (adopted when they appear)
     adopt_until: datetime | None = None
+    adopt_hint: dict[str, bool] = field(default_factory=dict)  # from the journal: did we (or a scene) switch it on last?
     rooms: dict[str, RoomState] = field(default_factory=dict)
 
 

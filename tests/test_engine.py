@@ -838,3 +838,31 @@ def test_desk_lights_that_presence_wants_on_are_ours_and_go_off_after_desk_hours
     assert "light.bar" in sim.st.rooms["office"].auto_on
     sim.tick(at(17, 1), sun=-4)
     assert not sim.lights["light.bar"].on
+
+
+def test_adoption_follows_the_journal():
+    sim = Sim(light_hall=LightState(on=True, brightness=100, kelvin=4000), light_lamp=LightState(on=True, brightness=40, kelvin=4000))
+    sim.daylight = 8.2
+    # the lamp is wanted in dark season, but a person switched it on last; the hall light was set by a scene
+    sim.st = EngineState(adopt=True, adopt_hint={"light.lamp": False, "light.hall": True})
+    sim.tick(at(11), sun=5)
+    assert "light.lamp" not in sim.st.rooms["living"].auto_on
+    assert "light.hall" in sim.st.rooms["entrance"].auto_on  # a motion light again
+    sim.tick(at(11, 30), sun=5)
+    assert not sim.lights["light.hall"].on  # no motion since the start: off after the usual delay
+
+
+def test_a_light_a_scene_switched_on_becomes_ours():
+    sim = Sim()
+    sim.human(at(11), "light.twinkly", True, scene=True, sun=5)
+    assert "light.twinkly" in sim.st.rooms["living"].auto_on
+
+
+def test_our_light_follows_the_curve_even_when_far_off_it():
+    sim = Sim()
+    sim.daylight = 8.2
+    sim.tick(at(11), sun=5)
+    k = sim.lights["light.lamp"].kelvin
+    sim.lights["light.lamp"] = LightState(on=True, brightness=100, kelvin=k + 1200)  # e.g. a WLED segment left cold
+    res = sim.tick(at(11, 5), sun=5)
+    assert any(c.entity_id == "light.lamp" and c.look.kelvin is not None and abs(c.look.kelvin - k) < 200 for c in res.commands)

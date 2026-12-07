@@ -622,7 +622,9 @@ def _plan_light(ctx: Context, room: RoomConfig, lc: LightConfig, tg: Target, sof
         target_k = _clamp_k(ctx.kelvin, ls)
         on_curve = _near(kv, ctx.prev_kelvin, 160) or _near(kv, ctx.kelvin, 160)
         late = _between(_t(ctx.inp.now), time(21, 0), time(5, 0))
-        if on_curve or (late and kv > target_k):
+        rs = ctx.st.rooms.get(room.room_id)
+        ours = rs is not None and lc.entity_id in rs.auto_on and rs.scene_since is None  # ours and no scene: always the curve
+        if on_curve or ours or (late and kv > target_k):
             kv = target_k
     changed_b = b is not None and ls.brightness is not None and b < ls.brightness - s.brightness_tolerance
     changed_k = kv is not None and ls.kelvin is not None and abs(kv - ls.kelvin) > s.kelvin_tolerance
@@ -665,12 +667,18 @@ def _adopt(ctx: Context) -> None:
                     st.adopt_pending.add(e)
                 continue
             st.adopt_pending.discard(e)
-            if lc.self_managed or not ls.on or not (active & lc.on_in):
+            if lc.self_managed or not ls.on:
                 continue
+            wanted = bool(active & lc.on_in)
+            if not st.adopt_hint.get(e, wanted):
+                continue  # the journal says a person switched it on last
             if r.kind is RoomKind.AMBIENT:
                 rs.auto_on.add(e)
-            elif r.kind is RoomKind.PASSAGE:
+            elif r.kind is RoomKind.PASSAGE and wanted:
                 rs.held_on.add(e)
+            elif r.kind is RoomKind.PASSAGE:
+                rs.auto_on.add(e)  # a motion light again: it goes off after the usual time without motion
+                rs.last_motion = rs.last_motion or now
 
 
 def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inputs, st: EngineState) -> Result:
@@ -714,6 +722,8 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
         rs.auto_on.discard(e)
         if e in inp.scene_changes:
             rs.scene_since = now
+            if inp.lights.get(e, LightState()).on:
+                rs.auto_on.add(e)  # a scene is the new automatic base: once it ends, the light is ours to switch off
         else:
             rs.manual_since = now
     for r in rooms:

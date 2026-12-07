@@ -242,6 +242,10 @@ async def test_ownership_survives_a_reload(hass: HomeAssistant, freezer, hass_st
 
 
 async def test_first_start_without_a_store_adopts(hass: HomeAssistant, freezer) -> None:
+    import pathlib
+
+    for name in ("decisions", "overrides"):  # the test config dir is shared: no journal hints from other tests
+        pathlib.Path(hass.config.path("light_controller", f"{name}.jsonl")).unlink(missing_ok=True)
     freezer.move_to("2026-12-02 19:00:00+01:00")
     await hass.config.async_set_time_zone("Europe/Berlin")
     hass.states.async_set("light.lamp", "on", {**LIGHT, "brightness": 255, "color_temp_kelvin": 2700})
