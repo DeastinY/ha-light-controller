@@ -19,7 +19,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
-from .const import ECHO_WINDOW_S, SIGNAL_UPDATE
+from .const import ECHO_WINDOW_S, REPEAT_S, SIGNAL_UPDATE
 from .engine.config import rooms_from_list, sensor_entities
 from .engine.curve import CurveSettings
 from .engine.engine import step
@@ -80,6 +80,7 @@ class Controller:
         self._own_contexts: deque[str] = deque(maxlen=500)
         self._own_until: dict[str, datetime] = {}
         self._own_on: dict[str, bool] = {}  # what our last command wanted: on or off
+        self._sent: dict[str, tuple[tuple, datetime]] = {}  # last command per light, to drop identical repeats
         self._scene_contexts: dict[str, datetime] = {}
         self._scene_names: dict[str, str] = {}
         self._foreign: set[str] = set()
@@ -352,9 +353,15 @@ class Controller:
             self.journal.override(rec)
             self.history.override(rec, rec.get("user") or "")
         self._pending.clear()
+        now = dt_util.utcnow()
         for c in res.commands:
             room = self.room_of[c.entity_id]
             live = self.live.get(room, False)
+            key = (live, c.look.on, c.look.brightness, c.look.kelvin)
+            last = self._sent.get(c.entity_id)
+            if last is not None and last[0] == key and (now - last[1]).total_seconds() < REPEAT_S:
+                continue  # the light has not caught up yet (slow transition) or ignores us: do not hammer it
+            self._sent[c.entity_id] = (key, now)
             self.decisions[room].appendleft(f"{stamp} {'' if live else '(shadow) '}{_describe(c)}")
             self.journal.decision({"time": dt_util.now().isoformat(timespec="seconds"), "light": c.entity_id, "room": room,
                                    "live": live, "on": c.look.on, "brightness": c.look.brightness, "kelvin": c.look.kelvin,

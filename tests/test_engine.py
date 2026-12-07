@@ -644,3 +644,18 @@ def test_dark_season_comes_from_the_day_length_not_a_lux_sensor():
     assert sim.lights["light.tree"].on  # dark-season lights on through the day
     sim.daylight = None  # unknown location: never dark season
     assert sim.tick(at(11, 2), sun=15).mode is Mode.DAY
+
+
+def test_no_brightness_below_the_floor():
+    from dataclasses import replace
+    sim = Sim()
+    sim.s = replace(Settings(), min_brightness=3)
+    sim.tick(at(7, 29), focus=True, sun=-15)
+    res = sim.tick(at(7, 30) + timedelta(seconds=20), focus=True, sun=-15)  # ramp starts at 1 %
+    looks = [c.look for c in res.commands if c.entity_id == "light.bed" and c.look.on]
+    assert looks and all(lk.brightness >= 3 for lk in looks)
+    sim2 = Sim()
+    sim2.s = replace(Settings(), min_brightness=1)
+    sim2.tick(at(7, 29), focus=True, sun=-15)
+    res2 = sim2.tick(at(7, 30) + timedelta(seconds=20), focus=True, sun=-15)
+    assert any(c.look.brightness == 1 for c in res2.commands if c.entity_id == "light.bed")  # the floor is what lifts it

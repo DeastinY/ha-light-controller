@@ -126,6 +126,7 @@ class Settings:
     someone_home_h: float = 3.0  # away, but a person used a light: treat the flat as occupied this long
     curve_scenes: frozenset[str] = frozenset()  # scenes whose lights follow the curve exactly
     brightness_tolerance: int = 3
+    min_brightness: int = 3  # never send a brightness below this (some bulbs switch themselves off at 1 %)
     kelvin_tolerance: int = 150
 
 

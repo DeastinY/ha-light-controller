@@ -179,7 +179,29 @@ async def test_history_and_plan(hass: HomeAssistant, hass_ws_client, freezer) ->
     assert (await ws.receive_json())["result"]["modes"][12 * 60] == "day"
 
     old = {"date": "2026-12-01", "lights": {"light.lamp": [0] * 1440}, "modes": [None] * 1440, "ctx": {}, "ov": []}
-    await ws.send_json({"id": 5, "type": "light_controller/import_history", "days": [old, {**old, "date": "2026-12-07"}]})
+    await ws.send_json({"id": 5, "type": "light_controller/import_history", "days": [old, {**old, "date": "2026-12-07"}], "overwrite": True})
     assert (await ws.receive_json())["result"]["stored"] == ["2026-12-01"]  # never today
     await ws.send_json({"id": 6, "type": "light_controller/history", "date": "2026-12-01"})
     assert (await ws.receive_json())["result"]["lights"]["light.lamp"][0] == 0
+
+
+async def test_same_command_is_not_hammered(hass: HomeAssistant, freezer) -> None:
+    freezer.move_to("2026-12-02 19:00:00+01:00")
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    on = async_mock_service(hass, "light", "turn_on")  # the lamp never reports back on
+    await _setup(hass)
+    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.light_controller_living_room_live"}, blocking=True)
+    for _ in range(6):  # six ticks within 30 s
+        hass.states.async_set("sensor.hall_lux", str(_ + 5))
+        await hass.async_block_till_done()
+        freezer.tick(5)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    assert sum(c.data["entity_id"] == "light.lamp" for c in on) == 1
+    freezer.tick(61)
+    hass.states.async_set("sensor.hall_lux", "20")
+    await hass.async_block_till_done()
+    freezer.tick(1)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert sum(c.data["entity_id"] == "light.lamp" for c in on) == 2  # after a minute it tries again

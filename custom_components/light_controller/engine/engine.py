@@ -534,6 +534,10 @@ def _near(a: int | None, b: int | None, tol: int) -> bool:
     return a is None or b is None or abs(a - b) <= tol
 
 
+def _floor(b: int | None, s: Settings) -> int | None:
+    return max(b, s.min_brightness) if b is not None and b > 0 else b
+
+
 def _plan_light(ctx: Context, room: RoomConfig, lc: LightConfig, tg: Target, soft: bool) -> Look | None:
     """Turn a target into the look to send, or None if nothing needs to change."""
     ls = ctx.inp.lights.get(lc.entity_id)
@@ -546,13 +550,13 @@ def _plan_light(ctx: Context, room: RoomConfig, lc: LightConfig, tg: Target, sof
         if soft:
             return None
         lk = tg.look or Look(True)
-        b = lk.brightness if ls.dimmable else None
+        b = _floor(lk.brightness, s) if ls.dimmable else None
         kv = _clamp_k(lk.kelvin, ls) if ls.color_temp else None
         return Look(True, b, kv, lk.transition if lk.transition is not None else 2)
     if tg.kind == "set":
         lk = tg.look
         assert lk is not None
-        b = lk.brightness if ls.dimmable else None
+        b = _floor(lk.brightness, s) if ls.dimmable else None
         if ls.on and _near(ls.brightness, b, 0) and (lk.kelvin is None or _near(ls.kelvin, lk.kelvin, 50)):
             return None
         return Look(True, b, _clamp_k(lk.kelvin, ls) if ls.color_temp else None, lk.transition)
