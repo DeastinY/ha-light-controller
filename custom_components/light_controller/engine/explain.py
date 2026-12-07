@@ -89,8 +89,12 @@ def mode_ladder(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Eng
             row(Mode.WAKE, False, f"Wake-up is over for today (sunrise was full at {_hm(full)}).")
     # sleep
     wake_from = early.start if early is not None else wt[0] if wt is not None else None
-    if inp.focus and (t >= s.sleep_from or (wake_from is not None and now < wake_from)):
-        row(Mode.SLEEP, mode is Mode.SLEEP, "Sleep Focus is on.")
+    in_window = t >= s.sleep_from or (wake_from is not None and now < wake_from)
+    if inp.focus and in_window and st.asleep:
+        row(Mode.SLEEP, mode is Mode.SLEEP, "Focus is on and the flat is quiet: asleep.")
+    elif inp.focus and in_window:
+        q = f"quiet since {_hm(st.quiet_since)}" if st.quiet_since else "not quiet (motion, desk or projector)"
+        row(Mode.SLEEP, False, f"Focus is on, but it only counts as sleep after {s.sleep_quiet_min:g} quiet minutes ({q}).")
     elif inp.focus:
         row(Mode.SLEEP, False, f"Sleep Focus is on, but before {s.sleep_from:%H:%M} it does not count as sleep.")
     else:

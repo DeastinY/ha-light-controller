@@ -148,6 +148,31 @@ def _update_dull(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: En
         st.dull = False
 
 
+def _asleep(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineState) -> bool:
+    """The Focus counts as sleep: it is on and (with sleep_quiet_min) the flat has been quiet long enough."""
+    if not inp.focus:
+        st.quiet_since, st.asleep = None, False
+        return False
+    if s.sleep_quiet_min is None or st.asleep:
+        st.asleep = True
+        return True
+    busy = inp.beamer or any(
+        inp.sensors.get(e) is True
+        for r in rooms for e in (r.motion_sensor if r.kind is RoomKind.PASSAGE else None,
+                                 r.presence_sensor if r.kind is RoomKind.DESK else None) if e)
+    if busy:
+        st.quiet_since = None
+    else:
+        st.quiet_since = st.quiet_since or inp.now
+        if inp.now - st.quiet_since >= timedelta(minutes=s.sleep_quiet_min):
+            st.asleep = True
+    return st.asleep
+
+
+def _desk_day(s: Settings, inp: Inputs) -> bool:
+    return DAY_NAMES[inp.now.weekday()] in s.desk_days
+
+
 def flat_mode(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineState) -> Mode:
     now, t = inp.now, _t(inp.now)
     if inp.home:
@@ -168,7 +193,7 @@ def flat_mode(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Engin
         win, _start, full = wt
         if win <= now < _at(now, s.wake_end) and (now < full or inp.focus):
             return Mode.WAKE
-    if inp.focus and (t >= s.sleep_from or (wake_from is not None and now < wake_from)):
+    if _asleep(rooms, s, inp, st) and (t >= s.sleep_from or (wake_from is not None and now < wake_from)):
         return Mode.SLEEP
     if inp.beamer:
         return Mode.BEAMER
@@ -206,6 +231,8 @@ def _desk_settled(c_rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st:
     if s.desk_settled_min is None or mode not in (Mode.DAY, Mode.DULL, Mode.EVENING):
         return False
     if inp.others_home:  # the rest of the flat is someone else's too
+        return False
+    if not _desk_day(s, inp):
         return False
     if (s.desk_settled_from is not None or s.desk_settled_until is not None) and not _between(
             _t(inp.now), s.desk_settled_from or time(0, 0), s.desk_settled_until or time(23, 59, 59)):
@@ -433,15 +460,15 @@ def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
     if ctx.mode in (Mode.AWAY, Mode.SLEEP):
         return {lc.entity_id: Target("off", None, ctx.mode.value) for lc in room.lights}
 
-    if (s.desk_from is not None or s.desk_until is not None) and not _between(
-            t, s.desk_from or time(0, 0), s.desk_until or time(23, 59, 59)):
+    if not _desk_day(s, inp) or ((s.desk_from is not None or s.desk_until is not None) and not _between(
+            t, s.desk_from or time(0, 0), s.desk_until or time(23, 59, 59))):
         rs.stored, rs.ramp_from = {}, {}
         for lc in room.lights:
             e = lc.entity_id
             if lc.evening_light and ctx.mode is Mode.EVENING:
                 out[e] = Target("on", Look(True), "evening light")
-            elif lc.evening_light and (occupied or ctx.mode not in (Mode.DAY, Mode.DULL)):
-                out[e] = Target("adjust", None, "desk hours over")  # stays as it is until the evening or bedtime
+            elif lc.evening_light:
+                out[e] = Target("adjust", None, "desk hours over")  # presence never switches it off; bedtime does
             elif lc.self_managed:
                 # it has its own schedule: never switched on here, and only switched off behind an empty desk
                 gone = (now - rs.empty_since).total_seconds() if rs.empty_since else 0

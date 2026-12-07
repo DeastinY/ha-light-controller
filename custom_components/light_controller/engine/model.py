@@ -75,6 +75,9 @@ class Settings:
     wind_down_start: time = time(22, 0)
     wind_down_end: time = time(2, 0)
     sleep_from: time = time(18, 0)  # Focus counts as sleep only from here (mornings are wake)
+    # optional: the Focus only counts as sleep once the flat has been quiet this long (no passage motion, nobody at
+    # the desk, projector off). The phone only says "a Focus is on", so this tells sleep from other Focus modes.
+    sleep_quiet_min: float | None = None
     wake_lead_min: int = 30  # wake mode starts this long before the ramp
     wake_end: time = time(12, 0)
     sunrise_duration_min: int = 60
@@ -117,6 +120,7 @@ class Settings:
     # controller switched on go off and nothing comes on, except `evening_light` lights, which are on in the evening.
     desk_from: time | None = None
     desk_until: time | None = None
+    desk_days: frozenset[str] = frozenset({"mon", "tue", "wed", "thu", "fri", "sat", "sun"})  # other days: all day off
     beamer_bedtime: time = time(23, 30)
     beamer_bedtime_brightness: int = 1
     manual_max_h: float = 3.0
@@ -201,6 +205,8 @@ class EngineState:
     lux_low_since: datetime | None = None
     lux_high_since: datetime | None = None
     dull: bool = False
+    quiet_since: datetime | None = None  # Focus on and the flat quiet since (sleep_quiet_min)
+    asleep: bool = False  # the Focus counts as sleep (until it ends)
     wake_date: str | None = None  # date the wake ramp ran (once per day)
     wake_motion_date: str | None = None  # date the first-motion flat lights came on
     rooms: dict[str, RoomState] = field(default_factory=dict)

@@ -375,7 +375,7 @@ def test_desk_hours_then_only_the_evening_light():
     tick(at(17, 5, day=3), True, 8.0)
     assert lights["light.plug"].on  # came on with presence, kept while still at the desk
     tick(at(17, 10, day=3), False, 8.0)
-    assert not lights["light.plug"].on  # still light outside: not an evening light yet
+    assert lights["light.plug"].on  # leaving the room never switches it off after desk hours
     tick(at(17, 40, day=3), False, 3.0)
     assert lights["light.plug"].on
 
@@ -539,3 +539,63 @@ def test_accepting_a_suggestion_edits_on_in():
     assert apply(cfg, Suggestion("add:light.k:evening", "add_trigger", "light.k", "evening", "", 4, 0, trigger="evening"))
     assert cfg["rooms"][0]["lights"][0]["on_in"] == ["wake", "evening"]
     assert not apply(cfg, Suggestion("x", "add_trigger", "light.k", "beamer", "", 4, 0, trigger=None))
+
+
+def test_desk_days_weekends_switch_nothing_on_but_the_evening_light():
+    from dataclasses import replace
+
+    rooms = rooms_from_list([{"room_id": "office", "kind": "desk", "presence_sensor": "binary_sensor.desk", "lux_sensor": "sensor.desk_lux",
+                              "lights": [{"entity_id": "light.bar", "follow_curve": False},
+                                         {"entity_id": "light.plug", "follow_curve": False, "evening_light": True}]}])
+    s = replace(Settings(), desk_until=time(17, 0), desk_days=frozenset({"mon", "tue", "wed", "thu", "fri"}))
+    st = EngineState()
+    lights = {"light.bar": LightState(color_temp=False), "light.plug": PLUG}
+
+    def tick(now, occupied, sun):
+        inp = Inputs(now=now, sun_elevation=sun, sun_rising=False, home=True, focus=False, beamer=False, sunrise_full=None,
+                     lights=dict(lights), sensors={"binary_sensor.desk": occupied, "sensor.desk_lux": 10.0})
+        for c in step(rooms, s, CurveSettings(), inp, st).commands:
+            old = lights[c.entity_id]
+            lights[c.entity_id] = LightState(on=c.look.on, brightness=c.look.brightness, dimmable=old.dimmable, color_temp=False)
+
+    tick(at(11, 0, day=5), True, 10.0)  # Saturday
+    tick(at(11, 5, day=5), True, 10.0)
+    assert not lights["light.bar"].on and not lights["light.plug"].on
+    tick(at(17, 0, day=5), False, -3.0)
+    assert lights["light.plug"].on  # evening light as usual
+    tick(at(11, 0, day=4), True, 10.0)  # Friday: desk hours
+    tick(at(11, 5, day=4), True, 10.0)
+    assert lights["light.bar"].on
+
+
+def test_focus_counts_as_sleep_only_once_the_flat_is_quiet():
+    from dataclasses import replace
+
+    sim = Sim()
+    sim.s = replace(Settings(), sleep_quiet_min=10)
+    sim.tick(at(23, 50), sun=-40)
+    sim.human(at(23, 51), "light.lamp", True, scene=True, sun=-40)
+    assert sim.tick(at(0, 0, day=3), focus=True, sun=-40).mode is Mode.WIND_DOWN  # a blip: not asleep
+    assert sim.tick(at(0, 0, day=3) + timedelta(seconds=20), sun=-40).mode is Mode.WIND_DOWN
+    assert sim.lights["light.lamp"].on and sim.st.rooms["living"].scene_since is not None  # the scene survives
+    sim.sensors["binary_sensor.desk"] = True  # Focus on, but still up and about
+    for m in range(1, 30, 2):
+        assert sim.tick(at(0, m, day=3), focus=True, sun=-40).mode is Mode.WIND_DOWN
+    sim.sensors["binary_sensor.desk"] = False
+    assert sim.tick(at(0, 32, day=3), focus=True, sun=-40).mode is Mode.WIND_DOWN
+    assert sim.tick(at(0, 41, day=3), focus=True, sun=-40).mode is Mode.WIND_DOWN
+    assert sim.tick(at(0, 42, day=3), focus=True, sun=-40).mode is Mode.SLEEP  # 10 quiet minutes
+    assert not sim.lights["light.lamp"].on
+    sim.sensors["binary_sensor.motion"] = True  # a trip to the loo does not wake the flat up
+    assert sim.tick(at(2, 0, day=3), focus=True, sun=-40).mode is Mode.SLEEP
+
+
+def test_projector_keeps_the_flat_awake_while_the_focus_is_on():
+    from dataclasses import replace
+
+    sim = Sim()
+    sim.s = replace(Settings(), sleep_quiet_min=10)
+    for m in range(0, 40, 5):
+        assert sim.tick(at(21, m), focus=True, beamer=True, sun=-30).mode is Mode.BEAMER
+    sim.tick(at(21, 40), focus=True, sun=-30)
+    assert sim.tick(at(21, 51), focus=True, sun=-30).mode is Mode.SLEEP

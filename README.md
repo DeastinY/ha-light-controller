@@ -118,7 +118,7 @@ Paste one JSON document. Entities are examples.
 |---|---|---|
 | `away` | the person has been away for `away_delay_min` (unless someone else used a light) | everything off |
 | `wake` | from 30 min before the sunrise ramp (or from the early-morning ramp) until the Focus ends (at the latest 12:00) | bedroom ramp; first motion → `wake` lights. On early mornings: the fades above |
-| `sleep` | Focus on | everything off; no motion or desk light after 21:00 |
+| `sleep` | Focus on (with `sleep_quiet_min`: and the flat quiet that long) | everything off; no motion or desk light after 21:00 |
 | `beamer` | the projector is `on` | `beamer_off` lights off, the rest only dimmed; never switches on (except `beamer_bedtime`), desk lights included |
 | `wind_down` | 22:00 until the next morning | only dims to the curve's cap and warms |
 | `evening` | afternoon sun below 5° | `evening` lights on |
@@ -142,11 +142,21 @@ For a household where someone gets up before the main sleeper. Set `early_full` 
 The motion light in a `passage` room works from the moment the `wake` lights fade in, also inside the small-hours block. Lights that were
 already on are left alone, and a light someone switches off stays off until the Focus ends.
 
+### Telling sleep from other Focus modes
+
+The phone only reports that *a* Focus is on. With `"sleep_quiet_min": 10` the Focus counts as sleep only once the
+flat has been quiet for 10 minutes: no motion in a `passage` room, nobody in a `desk` room, projector off. Short
+Focus blips and a Focus while you are still up change nothing (and keep scenes and hand-offs). Once asleep, the
+flat stays in `sleep` until the Focus ends, even if someone walks past the motion sensor.
+
 ### Desk hours and settling in
 
 - `desk_from` / `desk_until` (for example `"desk_until": "17:00"`): only between these times do the desk lights follow
   presence. Outside them the lights the controller switched on go off and sitting down switches nothing on. A light
-  marked `evening_light` is the exception: it is on while the mode is `evening` and stays as it is until bedtime.
+  marked `evening_light` is the exception: it is on while the mode is `evening`, presence never switches it off,
+  and only sleep or away do.
+- `desk_days` (default every day, for example `["mon", "tue", "wed", "thu", "fri"]`): on other days it is outside
+  the desk hours all day, and settling at the desk does nothing. Useful when the presence sensor covers the whole room.
   A `self_managed` light is not switched on either, but it stays on while someone sits there and goes off behind
   an empty desk.
 - `desk_settled_min` (for example `10`): after this many minutes at the desk, the lights the controller switched on
