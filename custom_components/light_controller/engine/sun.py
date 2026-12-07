@@ -34,3 +34,12 @@ def elevation(when: datetime, latitude: float, longitude: float) -> tuple[float,
     from datetime import timedelta
     now = el(when)
     return now, el(when + timedelta(minutes=5)) > now
+
+
+def daylight_hours(day_start: datetime, latitude: float, longitude: float) -> float:
+    """Hours the sun is above the horizon (-0.833 degrees) on the day that starts at day_start (aware, local midnight)."""
+    from datetime import timedelta
+    step = 5
+    above = sum(1 for m in range(0, 1440, step)
+                if elevation(day_start + timedelta(minutes=m), latitude, longitude)[0] > -0.833)
+    return above * step / 60

@@ -16,16 +16,16 @@ MODE_INFO: dict[str, tuple[str, str]] = {
     # mode: (title, what it does)
     "away": ("Away", "Nobody is home: every light is off."),
     "wake": ("Wake-up", "The bedroom light rises like a sunrise; the first motion in the hall switches on the morning lights."),
-    "sleep": ("Sleep", "Sleep Focus is on: everything is off, and motion or the desk switch nothing on."),
+    "sleep": ("Sleep", "Asleep (Focus on and the flat quiet): everything is off, and motion or the desk switch nothing on."),
     "beamer": ("Projector", "The projector runs: some lights go off, the rest are only dimmed and never switched on."),
     "wind_down": ("Wind-down", "Late evening: lights get dimmer and warmer for bed. Nothing new is switched on."),
     "evening": ("Evening", "The sun is down: the evening lights come on, warm and dimmer as it gets later."),
-    "dull": ("Dull day", "It is dark outside during the day: the dull-day lights come on."),
-    "day": ("Day", "Nothing special: lights stay as they are and their colour follows the daylight curve."),
+    "dull": ("Dark season", "Daytime in the darker part of the year: the dark-season lights stay on through the day."),
+    "day": ("Day", "Daytime in the brighter part of the year: lights the controller switched on go off; colours follow the curve."),
 }
 TRIGGER_TEXT = {
     "wake": "it's the morning and someone walked through the hall",
-    "dull": "it's a dull, dark day",
+    "dull": "it's daytime in the dark season",
     "evening": "it's evening",
     "desk_away": "you left the desk, so the rest of the flat gets bright",
     "beamer_bedtime": "it's past bedtime while the projector runs (a gentle cue)",
@@ -115,18 +115,15 @@ def mode_ladder(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Eng
         row(Mode.EVENING, mode is Mode.EVENING, f"The sun is at {sun_txt}, below {s.evening_sun:.0f}°.")
     else:
         row(Mode.EVENING, False, f"The sun is at {sun_txt}; evening starts when it drops below {s.evening_sun:.0f}°.")
-    # dull
-    desk = next((r for r in rooms if r.kind is RoomKind.DESK and r.lux_sensor), None)
-    lux = inp.sensors.get(desk.lux_sensor) if desk else None
-    lux_txt = f"{lux:.0f} lx" if isinstance(lux, (int, float)) else "no reading"
-    if st.dull:
-        row(Mode.DULL, mode is Mode.DULL, f"It has been dark at the window sensor ({lux_txt}, dull below {s.dull_lux:.0f} lx). "
-                                          f"Dull ends after {s.bright_delay_min} min above {s.dull_lux * s.bright_lux_factor:.0f} lx.")
-    elif st.lux_low_since:
-        row(Mode.DULL, False, f"Getting dark ({lux_txt}) since {_hm(st.lux_low_since)}; dull starts after {s.dull_delay_min} min "
-                              f"below {s.dull_lux:.0f} lx.")
+    # dark season
+    dl = inp.daylight_h
+    dl_txt = f"{int(dl)} h {round(dl % 1 * 60):02d} min" if dl is not None else None
+    if dl is None:
+        row(Mode.DULL, False, "The home's location is unknown, so there is no dark season.")
+    elif dl < s.dark_season_daylight_h:
+        row(Mode.DULL, mode is Mode.DULL, f"Dark season: today has {dl_txt} of daylight, less than {s.dark_season_daylight_h:g} h.")
     else:
-        row(Mode.DULL, False, f"Bright enough ({lux_txt}; dull below {s.dull_lux:.0f} lx).")
+        row(Mode.DULL, False, f"Bright season: today has {dl_txt} of daylight (dark season below {s.dark_season_daylight_h:g} h).")
     row(Mode.DAY, mode is Mode.DAY, "None of the above applies.")
     # rows below the winner were never looked at
     seen = False

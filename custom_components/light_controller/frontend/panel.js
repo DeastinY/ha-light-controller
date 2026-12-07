@@ -5,7 +5,7 @@ const PAL_LIGHT = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a
 const PAL_DARK = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"];
 const MODE_ICON = {
   away: "mdi:home-export-outline", wake: "mdi:weather-sunset-up", sleep: "mdi:sleep", beamer: "mdi:projector",
-  wind_down: "mdi:weather-night", evening: "mdi:weather-sunset-down", dull: "mdi:weather-cloudy", day: "mdi:white-balance-sunny",
+  wind_down: "mdi:weather-night", evening: "mdi:weather-sunset-down", dull: "mdi:snowflake", day: "mdi:white-balance-sunny",
 };
 const STATUS = {
   auto: ["Automatic", "The controller looks after this room."],
@@ -47,6 +47,10 @@ class LightControllerPanel extends HTMLElement {
     this._ln = null;
     this._err = null;
     this._open = new Set();
+    this._dsel = "plan";
+    this._planDate = null;
+    this._dayList = null;
+    this._dayCache = {};
   }
 
   set hass(h) {
@@ -97,7 +101,9 @@ class LightControllerPanel extends HTMLElement {
     const t = e.target.closest("[data-act]");
     if (!t) return;
     const act = t.dataset.act;
-    if (act === "tab") { this._tab = t.dataset.v; this._render(); }
+    if (act === "tab") { this._tab = t.dataset.v; this._render(); if (this._tab === "days") this._loadDays(); }
+    else if (act === "dsel") { this._dsel = t.dataset.v; this._render(); this._loadDays(); }
+    else if (act === "dstep") { this._stepDay(+t.dataset.v); }
     else if (act === "range") { this._range = +t.dataset.v; this._jr = null; this._load(false); }
     else if (act === "feed") { this._feed = t.dataset.v; this._render(); }
     else if (act === "toggle") { this._open.has(t.dataset.v) ? this._open.delete(t.dataset.v) : this._open.add(t.dataset.v); this._render(); }
@@ -120,13 +126,16 @@ class LightControllerPanel extends HTMLElement {
     const ov = this._ov;
     const body = !ov
       ? `<div class="card pad">${this._err ? `Could not reach the Light Controller: ${esc(this._err)}` : "Loading…"}</div>`
-      : this._tab === "now" ? this._now(ov) : this._tab === "history" ? this._history(ov) : this._learning();
-    const tabs = [["now", "Right now"], ["history", "What happened"], ["learning", "What it learned"]]
+      : this._tab === "now" ? this._now(ov) : this._tab === "history" ? this._history(ov)
+      : this._tab === "days" ? this._daysTab(ov) : this._learning();
+    const tabs = [["now", "Right now"], ["history", "What happened"], ["days", "Day by day"], ["learning", "What it learned"]]
       .map(([k, l]) => `<button class="tab ${this._tab === k ? "on" : ""}" data-act="tab" data-v="${k}">${l}</button>`).join("");
     this.shadowRoot.innerHTML = `<style>${CSS}</style>
       <div class="top"><ha-menu-button></ha-menu-button><h1>Lights</h1><nav>${tabs}</nav></div>
       ${this._err && ov ? `<div class="err">${esc(this._err)}</div>` : ""}
       <main>${body}</main>`;
+    const pd = this.shadowRoot.querySelector("input.plandate");
+    if (pd) pd.addEventListener("change", () => { this._planDate = pd.value || null; this._dsel = "plan"; this._render(); this._loadDays(); });
     const mb = this.shadowRoot.querySelector("ha-menu-button");
     if (mb) { mb.hass = this._hass; mb.narrow = this._narrow; }
     this._wireTips();
@@ -396,6 +405,145 @@ class LightControllerPanel extends HTMLElement {
     </section>`;
   }
 
+
+  // ------------------------------------------------------------------ day by day (plan + history)
+
+  _dayKey() { return this._dsel === "plan" ? `plan:${this._planDate || "today"}` : this._dsel; }
+
+  async _loadDays() {
+    if (!this._hass) return;
+    try {
+      if (!this._dayList || Date.now() - (this._dayListAt || 0) > 300000) {
+        this._dayList = await this._hass.callWS({ type: "light_controller/history_days" });
+        this._dayListAt = Date.now();
+      }
+      const k = this._dayKey();
+      const today = this._dayList.today;
+      const stale = this._dayCache[k] && (k === today || k.startsWith("plan")) && Date.now() - this._dayCache[k].at > 60000;
+      if (!this._dayCache[k] || stale) {
+        const data = this._dsel === "plan"
+          ? await this._hass.callWS({ type: "light_controller/simulate", ...(this._planDate ? { date: this._planDate } : {}) })
+          : await this._hass.callWS({ type: "light_controller/history", date: this._dsel });
+        this._dayCache[k] = { at: Date.now(), data };
+      }
+      this._err = null;
+    } catch (e) { this._err = e.message || String(e); }
+    if (this._tab === "days") this._render();
+  }
+
+  _stepDay(dir) {
+    const days = this._dayList?.days || [];
+    if (!days.length) return;
+    let i = this._dsel === "plan" ? days.length : days.indexOf(this._dsel);
+    i = Math.max(0, Math.min(days.length - 1, i + dir));
+    this._dsel = days[i];
+    this._render();
+    this._loadDays();
+  }
+
+  _daysTab(ov) {
+    const days = this._dayList?.days || [];
+    const recent = days.slice(-10).reverse();
+    const lbl = (d) => new Date(`${d}T12:00:00`).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+    const plan = this._dsel === "plan";
+    const entry = this._dayCache[this._dayKey()];
+    const rec = entry?.data;
+    const pick = `<div class="row dayrow">
+      <button class="chip ${plan ? "on" : ""}" data-act="dsel" data-v="plan">Plan</button>
+      <input type="date" class="plandate" value="${esc(this._planDate || "")}" title="Simulate another date (season, weekday)">
+      <span class="sep"></span>
+      <button class="chip" data-act="dstep" data-v="-1" title="Earlier day">‹</button>
+      ${recent.map((d) => `<button class="chip ${this._dsel === d ? "on" : ""}" data-act="dsel" data-v="${d}">${esc(lbl(d))}</button>`).join("")}
+      <button class="chip" data-act="dstep" data-v="1" title="Later day">›</button>
+      ${days.length > 10 ? `<select class="daypick" onchange="this.getRootNode().host._pickDay(this.value)"><option value="">Older…</option>${days.slice(0, -10).reverse().map((d) => `<option ${this._dsel === d ? "selected" : ""}>${d}</option>`).join("")}</select>` : ""}
+    </div>`;
+    const head = plan
+      ? `<h2>The plan${rec ? ` for ${esc(lbl(rec.date))}` : ""}</h2><p class="small">A typical day run through the engine with the live configuration. ${esc(rec?.scenario || "")}
+         ${rec?.daylight_h != null ? `Daylight: ${Math.floor(rec.daylight_h)} h ${String(Math.round((rec.daylight_h % 1) * 60)).padStart(2, "0")} min.` : ""} Pick a date to see another season or weekday.</p>`
+      : `<h2>What actually happened on ${esc(lbl(this._dsel))}</h2><p class="small">Each light once a minute, the controller's mode on top and the inputs below it.
+         Markers: <b class="mk you">●</b> ${esc(ov.person)} by hand, <b class="mk oth">●</b> someone else, <b class="mk sw">●</b> HomeKit / a switch, ◇ a scene. Dotted: unavailable.
+         ${rec && !(rec.modes || []).some(Boolean) ? "<br><b>Before the Light Controller ran:</b> only on/off was recorded, no modes or brightness." : ""}</p>`;
+    const body = !rec ? `<p class="muted">${this._err ? esc(this._err) : "Loading…"}</p>` : this._daySvg(rec, !plan, ov);
+    const legend = `<div class="legend small">${["sleep", "wake", "day", "dull", "evening", "wind_down", "beamer", "away"].map((m) =>
+      `<span><i style="background:${this._color(m)}"></i>${esc((rec?.mode_info || {})[m] || m)}</span>`).join("")}
+      <span>Colour: 2000 K <i class="kbar"></i> 6500 K</span><span><i class="hatch"></i>white / on-off only</span><span>Bar height = brightness</span></div>`;
+    return `<div class="card pad">${pick}${head}<div class="dayscroll">${body}</div>${legend}</div>`;
+  }
+
+  _pickDay(d) { if (d) { this._dsel = d; this._render(); this._loadDays(); } }
+
+  _daySvg(rec, real, ov) {
+    const W = Math.max(760, Math.min(1360, (this.clientWidth || 1200) - 72)), LW = 170, PW = W - LW - 12, ROW = 18, GAP = 4;
+    const x = (m) => LW + (m / 1440) * PW;
+    const hm2 = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    const names = rec.names || {};
+    const groups = (ov.rooms || []).map((r) => [r.name, r.lights.map((l) => l.entity_id).filter((e) => rec.lights[e])]).filter((g) => g[1].length);
+    const ctx = Object.keys(rec.ctx || {});
+    const rows = groups.reduce((n, g) => n + g[1].length, 0);
+    const H = 52 + ctx.length * 13 + 14 + rows * (ROW + GAP) + groups.length * 16 + 8;
+    const mi = rec.mode_info || {};
+    let svg = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="day">
+      <defs><pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="var(--card-background-color)"/><line x1="0" y1="0" x2="0" y2="5" stroke="var(--secondary-text-color)" stroke-width="1.6"/></pattern></defs>`;
+    for (let h = 0; h <= 24; h += 2) svg += `<line x1="${x(h * 60)}" x2="${x(h * 60)}" y1="20" y2="${H}" class="grid"/><text x="${x(h * 60)}" y="13" text-anchor="middle" class="ax">${hm2(h * 60)}</text>`;
+    // modes
+    let y = 22;
+    svg += `<text x="0" y="${y + 14}" class="lb b">Mode</text>`;
+    const md = rec.modes || [];
+    for (let i = 0; i < md.length;) {
+      let j = i + 1; while (j < md.length && md[j] === md[i]) j++;
+      if (md[i]) {
+        const w = Math.max(1, x(j) - x(i) - 2), title = mi[md[i]] || md[i];
+        svg += `<g class="tip" data-tip="${esc(`${title}: ${hm2(i)}–${hm2(j)}`)}"><rect x="${x(i) + 1}" y="${y}" width="${w}" height="20" rx="4" fill="${this._color(md[i])}"/>
+          ${w > 54 ? `<text x="${x(i) + 1 + w / 2}" y="${y + 14}" text-anchor="middle" class="ml">${esc(title)}</text>` : ""}</g>`;
+      }
+      i = j;
+    }
+    y += 28;
+    for (const n of ctx) {
+      const v = rec.ctx[n];
+      svg += `<text x="10" y="${y + 9}" class="lb s">${esc(n)}</text>`;
+      for (let i = 0; i < v.length;) {
+        let j = i + 1; while (j < v.length && v[j] === v[i]) j++;
+        if (v[i]) svg += `<rect class="tip ctx" data-tip="${esc(`${n}: ${hm2(i)}–${hm2(j)}`)}" x="${x(i)}" y="${y + 2}" width="${Math.max(1, x(j) - x(i))}" height="8" rx="2"/>`;
+        i = j;
+      }
+      y += 13;
+    }
+    y += 10;
+    const ovBy = {};
+    for (const o of rec.ov || []) (ovBy[o[1]] = ovBy[o[1]] || []).push(o);
+    const person = ov.person;
+    for (const [room, ents] of groups) {
+      svg += `<text x="0" y="${y + 11}" class="lb rm">${esc(room.toUpperCase())}</text>`;
+      y += 16;
+      for (const e of ents) {
+        const v = rec.lights[e] || [];
+        svg += `<text x="10" y="${y + ROW - 5}" class="lb">${esc(names[e] || e.split(".")[1])}</text><rect x="${LW}" y="${y}" width="${PW}" height="${ROW}" rx="4" class="track"/>`;
+        const key = (p) => (p == null ? "n" : Array.isArray(p) ? `${p[0]}/${p[1]}` : String(p));
+        for (let i = 0; i < v.length;) {
+          let j = i + 1; while (j < v.length && key(v[j]) === key(v[i])) j++;
+          const p = v[i], x0 = x(i), w = Math.max(1, x(j) - x0);
+          if (p === -1) svg += `<line x1="${x0}" x2="${x0 + w}" y1="${y + ROW / 2}" y2="${y + ROW / 2}" class="unav"/>`;
+          else if (Array.isArray(p)) {
+            const [b, k] = p, h = Math.max(3, (ROW * b) / 100);
+            svg += `<rect class="tip lt" data-tip="${esc(`${names[e] || e}: ${hm2(i)}–${hm2(j)} · ${mi[md[i]] || md[i] || ""} · ${b}%${k ? ` · ${k} K` : ""}`)}" x="${x0}" y="${y + ROW - h}" width="${w}" height="${h}" rx="${j - i > 3 ? 2 : 0}" fill="${k ? kelvinColor(k) : "url(#hatch)"}"/>`;
+          }
+          i = j;
+        }
+        if (real) for (const [m, , kind, who, to, scene, mode, why] of ovBy[e] || []) {
+          const cx = x(m), cy = y + 3;
+          const cls = who === person ? "you" : /HomeKit|switch|automation/i.test(who) ? "sw" : "oth";
+          const tip = `${names[e] || e}: ${kind === "scene" ? `scene ${scene}` : "by hand"} → ${to} at ${hm2(m)} (${who}); mode ${mi[mode] || mode}; the controller wanted: ${why}`;
+          svg += kind === "scene"
+            ? `<path class="tip mks" data-tip="${esc(tip)}" d="M${cx} ${cy - 4}L${cx + 4} ${cy}L${cx} ${cy + 4}L${cx - 4} ${cy}Z"/>`
+            : `<circle class="tip mk ${cls}" data-tip="${esc(tip)}" cx="${cx}" cy="${cy}" r="4"/>`;
+        }
+        y += ROW + GAP;
+      }
+    }
+    return svg + "</svg>";
+  }
+
   _wireTips() {
     const root = this.shadowRoot;
     root.querySelectorAll(".tip").forEach((el) => {
@@ -417,6 +565,18 @@ class LightControllerPanel extends HTMLElement {
 }
 
 const CSS = `
+.dayrow{gap:6px;margin-bottom:12px}.chip{background:transparent;border:1px solid var(--divider-color);border-radius:16px;padding:4px 12px;font:inherit;font-size:13px;color:inherit;cursor:pointer}
+.chip.on{border-color:var(--primary-text-color);font-weight:600}.sep{width:12px}
+.plandate,.daypick{font:inherit;font-size:13px;padding:3px 6px;border:1px solid var(--divider-color);border-radius:8px;background:var(--card-background-color);color:inherit}
+.dayscroll{overflow-x:auto}
+svg.day text{fill:var(--primary-text-color);font-size:12px}svg.day .ax,svg.day .s,svg.day .rm{fill:var(--secondary-text-color)}svg.day .s,svg.day .rm{font-size:11px}svg.day .b,svg.day .rm{font-weight:600}
+svg.day .ml{fill:#191919;font-weight:600;pointer-events:none}svg.day .grid{stroke:var(--divider-color)}svg.day .track{fill:var(--secondary-background-color,rgba(127,127,127,.12))}
+svg.day .ctx{fill:var(--secondary-text-color);opacity:.55}svg.day .lt{stroke:rgba(120,100,60,.55);stroke-width:.75}svg.day .unav{stroke:var(--secondary-text-color);stroke-dasharray:2 3}
+svg.day .mk{stroke:var(--card-background-color);stroke-width:1.5}svg.day .mk.you,.mk.you{fill:#257de0;color:#257de0}svg.day .mk.oth,.mk.oth{fill:#f47230;color:#f47230}svg.day .mk.sw,.mk.sw{fill:var(--secondary-text-color);color:var(--secondary-text-color)}
+svg.day .mks{fill:var(--card-background-color);stroke:var(--primary-text-color);stroke-width:1.5}
+.legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:10px;align-items:center}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:5px}
+.legend .kbar{width:90px;background:linear-gradient(90deg,#ff9329,#ffbe78,#ffefdc,#e8f0ff);border:1px solid var(--divider-color)}
+.legend .hatch{background:repeating-linear-gradient(45deg,var(--secondary-text-color) 0 2px,transparent 2px 5px)}
 :host{display:block;min-height:100vh;background:var(--primary-background-color);color:var(--primary-text-color);font-family:var(--paper-font-body1_-_font-family,system-ui,sans-serif);--r:12px}
 .top{display:flex;align-items:center;gap:12px;padding:8px 16px;background:var(--app-header-background-color,var(--primary-color));color:var(--app-header-text-color,#fff);position:sticky;top:0;z-index:2;flex-wrap:wrap}
 .top h1{font-size:20px;font-weight:500;margin:0 12px 0 0}

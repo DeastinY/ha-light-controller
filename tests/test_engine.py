@@ -44,6 +44,7 @@ class Sim:
         self.sensors = {"binary_sensor.motion": False, "sensor.lux": 5.0, "binary_sensor.desk": False, "sensor.desk_lux": 500.0}
         self.st = EngineState()
         self.s = Settings()
+        self.daylight = 12.0  # hours of daylight today: bright season unless a test says otherwise
 
     def tick(self, now: datetime, *, home=True, focus=False, beamer=False, sun=-20.0, foreign=(), scenes=None, sunrise=time(8, 30),
              others=False):
@@ -51,7 +52,7 @@ class Sim:
         self.last_inputs = Inputs(
             now=now, sun_elevation=sun, sun_rising=now.hour < 12, home=home, focus=focus, beamer=beamer, sunrise_full=sunrise,
             lights=dict(self.lights), sensors=dict(self.sensors), foreign_changes=frozenset(foreign), scene_changes=scenes or {},
-            others_home=others)
+            others_home=others, daylight_h=self.daylight)
         res = self.res = step(ROOMS, self.s, CurveSettings(), self.last_inputs, self.st)
         for c in res.commands:
             old = self.lights[c.entity_id]
@@ -232,7 +233,7 @@ def test_early_morning_sunrise_ends_when_the_early_riser_gets_up_then_all_fades_
 
 def test_early_morning_lights_return_when_the_focus_ends():
     sim = _early_sim()
-    sim.sensors["sensor.desk_lux"] = 5.0  # a dark winter morning
+    sim.daylight = 8.2  # December
     _run(sim, at(5, 0, day=3), at(7, 40, day=3), focus=True)
     assert not sim.lights["light.lamp"].on and not sim.lights["light.tree"].on
     sim.tick(at(7, 40, day=3), focus=False)  # up before dull_start: the day starts now, not at 08:00
@@ -242,7 +243,7 @@ def test_early_morning_lights_return_when_the_focus_ends():
 
 def test_early_morning_manual_off_is_respected_until_the_sleeper_gets_up():
     sim = _early_sim()
-    sim.sensors["sensor.desk_lux"] = 5.0
+    sim.daylight = 8.2
     _run(sim, at(5, 20, day=3), at(6, 14, day=3), focus=True)
     sim.human(at(6, 14, day=3), "light.bed", False, focus=True)
     sim.human(at(6, 14, day=3) + timedelta(seconds=30), "light.lamp", False, focus=True)
@@ -603,7 +604,7 @@ def test_projector_keeps_the_flat_awake_while_the_focus_is_on():
 
 def test_lights_follow_the_curve_down_in_the_afternoon():
     sim = Sim()
-    sim.sensors["sensor.desk_lux"] = 10.0  # dull
+    sim.daylight = 8.2  # dark season
     t, el = at(13, 0), 14.0
     while t < at(17, 30):
         sim.tick(t, sun=el)
@@ -630,3 +631,16 @@ def test_coming_back_to_the_desk_hours_after_the_fade_respects_the_night_block()
     for s_ in range(0, 120, 15):
         sim.tick(at(1, 10, day=3) + timedelta(seconds=s_), sun=-50)
     assert not sim.lights["light.bar"].on and not sim.lights["light.plug"].on  # 01:10: blocked
+
+
+def test_dark_season_comes_from_the_day_length_not_a_lux_sensor():
+    sim = Sim()
+    sim.sensors["sensor.desk_lux"] = 2.0  # a dark office does not matter any more
+    sim.daylight = 12.5
+    assert sim.tick(at(11, 0), sun=15).mode is Mode.DAY
+    assert not sim.lights["light.tree"].on
+    sim.daylight = 9.4
+    assert sim.tick(at(11, 1), sun=15).mode is Mode.DULL
+    assert sim.lights["light.tree"].on  # dark-season lights on through the day
+    sim.daylight = None  # unknown location: never dark season
+    assert sim.tick(at(11, 2), sun=15).mode is Mode.DAY

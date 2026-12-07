@@ -12,7 +12,7 @@ current state get a command.
 - **Day curve:** warm at night, cool white by day, follows the sun down in the afternoon, and winds down
   to 2000 K and 25 % by bedtime.
 - **Room kinds:**
-  - `ambient` lights come on with dull mornings, dusk, the first motion of the morning, or when you leave
+  - `ambient` lights come on during the day in the dark season, at dusk, the first motion of the morning, or when you leave
     your desk.
   - `bedroom` runs a sunrise ramp, or an early-morning fade on the days someone gets up before you (see below).
   - `passage` is a motion light that matches the brightness of the rest of the flat, with a nightlight
@@ -27,13 +27,28 @@ current state get a command.
 
 ## The Lights panel
 
-The integration adds a **Lights** entry to the sidebar with three tabs:
+The integration adds a **Lights** entry to the sidebar with four tabs:
 
 - **Right now**: the current mode in one sentence, the list of questions the controller asked to pick it (first “yes” wins), and every room and light with what the controller wants and why, in plain words. Each room shows whether it is automatic, hands off (someone changed it by hand) or following a scene, and can be switched between live and shadow mode.
 - **What happened**: a timeline of the modes, with the controller's changes and the changes people and scenes made per room (hover for the reason), plus an activity feed.
+- **Day by day**: one day per screen, every light as a lane over 24 hours (bar height = brightness, colour = colour
+  temperature), the mode on top and the inputs (Focus, presence, projector, desk, motion) below, with markers for each
+  change a person or a scene made. *Plan* runs a typical day through the engine with the live configuration (pick any
+  date to see another season or weekday); the other buttons show the recorded days.
 - **What it learned**: how learning works, statistics of the changes people made, and each suggestion with its evidence (which days, which time of day, every change it is based on). Accepting a suggestion edits the room configuration; dismissing hides it.
 
-The panel uses the websocket commands `light_controller/overview`, `light_controller/journal`, `light_controller/learning` and `light_controller/suggestion` (admin only).
+The panel uses the websocket commands `light_controller/overview`, `light_controller/journal`, `light_controller/learning`,
+`light_controller/suggestion`, `light_controller/history_days`, `light_controller/history` and `light_controller/simulate`
+(admin only).
+
+## Light history
+
+The recorder keeps about ten days and, for many lights, only on/off. The controller keeps its own history: once a
+minute it samples every managed light (on/off, brightness, colour temperature), the mode and the inputs, and it adds
+every override. One gzip'd JSON file per day goes to `<config>/light_controller/history/` and is kept for
+`history_days` (in `settings`, default 400). Days built elsewhere (for example from the recorder before the
+integration was installed) can be added with `light_controller/import_history` (`{"days": [...], "overwrite": false}`;
+never today). The format is described in [`history.py`](custom_components/light_controller/history.py).
 
 ## Journal and learning
 
@@ -90,7 +105,7 @@ Paste one JSON document. Entities are examples.
       "wed": "input_datetime.sunrise_wed", "thu": "input_datetime.sunrise_thu", "fri": "input_datetime.sunrise_fri",
       "sat": "input_datetime.sunrise_sat", "sun": "input_datetime.sunrise_sun"}
   },
-  "settings": {"away_delay_min": 15, "dull_lux": 300},
+  "settings": {"away_delay_min": 15, "dark_season_daylight_h": 10},
   "curve": {"day_kelvin": 5000, "night_kelvin": 2000}
 }
 ```
@@ -122,8 +137,8 @@ Paste one JSON document. Entities are examples.
 | `beamer` | the projector is `on` | `beamer_off` lights off, the rest only dimmed; never switches on (except `beamer_bedtime`), desk lights included |
 | `wind_down` | 22:00 until the next morning | only dims to the curve's cap and warms |
 | `evening` | afternoon sun below 5° | `evening` lights on |
-| `dull` | daytime and the desk light sensor below `dull_lux` for 10 min | `dull` lights on |
-| `day` | otherwise | lights the controller switched on go off again |
+| `dull` | daytime (from `dull_start`) in the **dark season**: today has less than `dark_season_daylight_h` (10) hours of daylight at the home's location | `dull` lights on, all day (shown as *Dark season*) |
+| `day` | daytime in the bright season | lights the controller switched on go off again |
 
 ### Early mornings
 

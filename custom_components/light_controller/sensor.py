@@ -57,7 +57,7 @@ class ModeSensor(_Base):
         st = self.c.state
         return {
             "since": st.mode_since.isoformat() if st.mode_since else None,
-            "dull": st.dull,
+            "daylight_h": round(self.c.daylight_h, 2) if self.c.daylight_h is not None else None,
             "someone_home_until": st.someone_home_until.isoformat() if st.someone_home_until else None,
             "live_rooms": [r for r, v in self.c.live.items() if v],
         }

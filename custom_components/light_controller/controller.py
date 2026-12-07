@@ -25,6 +25,8 @@ from .engine.curve import CurveSettings
 from .engine.engine import step
 from .engine.explain import mode_ladder
 from .engine.model import Command, EngineState, Inputs, LightState, Result, RoomConfig, Settings
+from .engine.sun import daylight_hours
+from .history import History
 from .journal import Journal
 
 _LOGGER = logging.getLogger(__name__)
@@ -83,6 +85,7 @@ class Controller:
         self._foreign: set[str] = set()
         self._pending: list[dict] = []  # overrides waiting for the next tick (needs the targets of the last one)
         self.journal = Journal(hass)
+        self.history = History(hass, self, int(options.get("settings", {}).get("history_days", 400)))
         self._scenes: dict[str, str] = {}
         self._unsubs: list[CALLBACK_TYPE] = []
         self._timer: CALLBACK_TYPE | None = None
@@ -100,6 +103,18 @@ class Controller:
         for r in self.rooms:
             self.live.setdefault(r.room_id, False)
             self.decisions.setdefault(r.room_id, deque(maxlen=25))
+
+    @property
+    def daylight_h(self) -> float | None:
+        """Today's day length at the home's location (cached per day)."""
+        lat, lon = self.hass.config.latitude, self.hass.config.longitude
+        if lat is None or lon is None:
+            return None
+        today = dt_util.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        cached = getattr(self, "_daylight", None)
+        if cached is None or cached[0] != today:
+            self._daylight = (today, daylight_hours(today, lat, lon))
+        return self._daylight[1]
 
     @property
     def person_name(self) -> str:
@@ -127,6 +142,7 @@ class Controller:
         self._unsubs.append(async_track_state_change_event(self.hass, self.watched, self._on_state))
         self._unsubs.append(self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._on_call_service))
         await self.journal.async_start()
+        await self.history.async_start()
         self._seed()
         await self._seed_away_from_history()
         self._tick()
@@ -172,6 +188,7 @@ class Controller:
 
     async def async_stop(self) -> None:
         await self.journal.async_stop()
+        await self.history.async_stop()
         for u in self._unsubs:
             u()
         self._unsubs.clear()
@@ -301,6 +318,7 @@ class Controller:
             foreign_changes=foreign,
             scene_changes=scenes,
             others_home=any(self._value(e) == "home" for e in self.others),
+            daylight_h=self.daylight_h,
         )
 
     @callback
@@ -332,6 +350,7 @@ class Controller:
             rec.update(mode=prev.mode.value if prev else res.mode.value, target=why.split(":")[0], why=why,
                        curve_kelvin=res.kelvin, curve_cap=res.brightness_cap, inputs=self._snapshot())
             self.journal.override(rec)
+            self.history.override(rec, rec.get("user") or "")
         self._pending.clear()
         for c in res.commands:
             room = self.room_of[c.entity_id]
@@ -344,6 +363,30 @@ class Controller:
                 self._send(c)
         async_dispatcher_send(self.hass, SIGNAL_UPDATE)
         self._timer = async_call_later(self.hass, res.next_tick_s, self._timer_cb)
+
+    def history_inputs(self) -> dict[str, bool | None]:
+        """The inputs drawn under the light history, one value per minute."""
+        i = self.inputs
+
+        def on(eid: str | None, value: str = "on") -> bool | None:
+            v = self._value(eid) if eid else None
+            return None if v in (None, "unavailable", "unknown") else v == value
+
+        out: dict[str, bool | None] = {
+            "Focus": on(i.get("focus")),
+            "Asleep": self.state.asleep,
+            "You home": on(i.get("person"), "home"),
+        }
+        if self.others:
+            out["Others home"] = any(self._value(e) == "home" for e in self.others)
+        if i.get("beamer"):
+            out["Projector"] = on(i.get("beamer"))
+        for r in self.rooms:
+            if r.presence_sensor:
+                out[f"{r.name} occupied"] = on(r.presence_sensor)
+            if r.motion_sensor:
+                out[f"{r.name} motion"] = on(r.motion_sensor)
+        return out
 
     def _snapshot(self) -> dict[str, Any]:
         """The inputs worth keeping next to an override (for learning thresholds later)."""

@@ -64,11 +64,10 @@ class Settings:
     """Options of the integration (live-editable)."""
 
     away_delay_min: int = 15
-    dull_lux: float = 300.0
-    dull_delay_min: int = 10
-    bright_lux_factor: float = 1.3  # dull ends above dull_lux * factor ...
-    bright_delay_min: int = 20  # ... for this long
-    dull_start: time = time(8, 0)
+    # dark season: on days with less daylight than this, the daytime mode is `dull` (its lights stay on all day)
+    # instead of `day`. The day length comes from the home's latitude/longitude (Inputs.daylight_h).
+    dark_season_daylight_h: float = 10.0
+    dull_start: time = time(8, 0)  # the daytime modes (dull/day) start here
     evening_sun: float = 5.0  # evening starts when the setting sun is below this
     evening_dim_after: time = time(19, 0)
     evening_late_brightness: int = 60
@@ -158,6 +157,7 @@ class Inputs:
     foreign_changes: frozenset[str] = frozenset()  # lights changed by someone else since last tick
     scene_changes: dict[str, str] = field(default_factory=dict)  # light -> scene that changed it
     others_home: bool = False  # one of the other people (inputs.others) is home
+    daylight_h: float | None = None  # today's day length at the home's location (None: unknown, never dark season)
 
 
 @dataclass(frozen=True)
@@ -202,9 +202,6 @@ class EngineState:
     mode_since: datetime | None = None
     away_since: datetime | None = None
     someone_home_until: datetime | None = None  # the person is away, but someone else is clearly home
-    lux_low_since: datetime | None = None
-    lux_high_since: datetime | None = None
-    dull: bool = False
     quiet_since: datetime | None = None  # Focus on and the flat quiet since (sleep_quiet_min)
     asleep: bool = False  # the Focus counts as sleep (until it ends)
     curve_kelvin: int | None = None  # the curve's colour temperature at the previous tick

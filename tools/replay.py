@@ -26,7 +26,7 @@ from engine.config import rooms_from_list, sensor_entities  # noqa: E402
 from engine.curve import CurveSettings  # noqa: E402
 from engine.engine import step  # noqa: E402
 from engine.model import EngineState, Inputs, LightState, Settings  # noqa: E402
-from engine.sun import elevation  # noqa: E402
+from engine.sun import daylight_hours, elevation  # noqa: E402
 
 TZ = ZoneInfo("UTC")  # replaced by site.json time_zone in main()
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
@@ -94,6 +94,13 @@ def main() -> None:
 
     cfg = json.loads(Path(args.rooms).read_text())
     site = json.loads((Path(args.rooms).parent / "site.json").read_text())  # {"latitude", "longitude", "time_zone"}
+    _dl: dict = {}
+
+    def daylight(now: datetime) -> float:
+        d = now.date()
+        if d not in _dl:
+            _dl[d] = daylight_hours(now.replace(hour=0, minute=0, second=0, microsecond=0), site["latitude"], site["longitude"])
+        return _dl[d]
     global TZ
     TZ = ZoneInfo(site.get("time_zone", "UTC"))
     h = json.loads(Path(args.history).read_text())
@@ -208,7 +215,8 @@ def main() -> None:
         inputs = Inputs(
             now=now, sun_elevation=sun_el, sun_rising=sun_rising,
             home=val(inp_cfg["person"]) == "home", focus=val(inp_cfg["focus"]) == "on", beamer=val(inp_cfg["beamer"]) == "on",
-            sunrise_full=sunrise, lights=dict(sim), sensors=sens, foreign_changes=frozenset(foreign), scene_changes=scenes)
+            sunrise_full=sunrise, lights=dict(sim), sensors=sens, foreign_changes=frozenset(foreign), scene_changes=scenes,
+            daylight_h=daylight(now))
         res = step(rooms, s, cs, inputs, st)
         next_s = res.next_tick_s
         prev_targets = res.targets

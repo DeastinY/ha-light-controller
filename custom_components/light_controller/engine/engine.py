@@ -128,24 +128,9 @@ def _fade(now: datetime, a: datetime, b: datetime) -> tuple[float, float]:
     return min(1.0, (int(p * FADE_STEPS) + 1) / FADE_STEPS), (b - a).total_seconds() / FADE_STEPS
 
 
-def _update_dull(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineState) -> None:
-    desk = next((r for r in rooms if r.kind is RoomKind.DESK and r.lux_sensor), None)
-    if desk is None:
-        return
-    rs = st.rooms.get(desk.room_id)
-    # while the desk lights fade or ramp, the desk lux sensor mostly measures them: freeze
-    if rs is not None and ((rs.empty_since is not None and rs.stored) or rs.ramp_from):
-        return
-    lux = inp.sensors.get(desk.lux_sensor)
-    now = inp.now
-    low = lux is None or lux < s.dull_lux
-    high = lux is not None and lux > s.dull_lux * s.bright_lux_factor
-    st.lux_low_since = (st.lux_low_since or now) if low else None
-    st.lux_high_since = (st.lux_high_since or now) if high else None
-    if not st.dull and st.lux_low_since and now - st.lux_low_since >= timedelta(minutes=s.dull_delay_min):
-        st.dull = True
-    if st.dull and st.lux_high_since and now - st.lux_high_since >= timedelta(minutes=s.bright_delay_min):
-        st.dull = False
+def dark_season(inp: Inputs, s: Settings) -> bool:
+    """The darker time of the year: today has less daylight than dark_season_daylight_h."""
+    return inp.daylight_h is not None and inp.daylight_h < s.dark_season_daylight_h
 
 
 def _asleep(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineState) -> bool:
@@ -187,7 +172,6 @@ def flat_mode(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Engin
     if early is not None:
         # until the early riser has left; after that only while the Focus says the sleeper is still in bed
         if early.start <= now < _at(now, s.wake_end) and (now < early.leave or inp.focus):
-            _update_dull(rooms, s, inp, st)  # so the day can start the moment the sleeper gets up
             return Mode.WAKE
     elif wt is not None:
         win, _start, full = wt
@@ -203,8 +187,7 @@ def flat_mode(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Engin
         return Mode.WIND_DOWN
     if t.hour >= 12 and inp.sun_elevation is not None and inp.sun_elevation < s.evening_sun:
         return Mode.EVENING
-    _update_dull(rooms, s, inp, st)
-    if st.dull:
+    if dark_season(inp, s):
         return Mode.DULL
     return Mode.DAY
 
@@ -525,7 +508,6 @@ def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
     total = s.desk_empty_s + s.desk_fade_s
     if gone >= total:
         # the fade is over: forget it, so coming back later is an ordinary arrival (night/beamer blocks, lux check)
-        # and the dull detection, which pauses during a fade, runs again
         rs.stored = {}
         return {lc.entity_id: Target("off", None, "desk empty") for lc in room.lights}
     if not rs.stored:

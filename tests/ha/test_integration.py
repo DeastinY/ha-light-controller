@@ -148,3 +148,38 @@ async def test_switching_off_during_a_fade_is_a_person_not_an_echo(hass: HomeAss
     await settle()
     assert hass.states.get(status).state == "manual"
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_history_and_plan(hass: HomeAssistant, hass_ws_client, freezer) -> None:
+    freezer.move_to("2026-12-07 10:00:00+01:00")
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    hass.config.latitude, hass.config.longitude = 50.8, 6.1
+    async_mock_service(hass, "light", "turn_on")
+    await _setup(hass)
+    hass.states.async_set("light.lamp", "on", {**LIGHT, "brightness": 128, "color_temp_kelvin": 2700})
+    await hass.async_block_till_done()
+    freezer.tick(60)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "light_controller/history_days"})
+    days = (await ws.receive_json())["result"]
+    assert days["today"] == "2026-12-07" and "2026-12-07" in days["days"]
+    await ws.send_json({"id": 2, "type": "light_controller/history", "date": "2026-12-07"})
+    day = (await ws.receive_json())["result"]
+    assert day["lights"]["light.lamp"][10 * 60 + 1] == [50, 2700]
+    assert day["ctx"]["You home"][10 * 60 + 1] is True
+
+    await ws.send_json({"id": 3, "type": "light_controller/simulate", "date": "2026-12-08"})
+    plan = (await ws.receive_json())["result"]
+    assert len(plan["modes"]) == 1440 and plan["modes"][12 * 60] == "dull"  # December: dark season
+    assert plan["daylight_h"] < 10
+    await ws.send_json({"id": 4, "type": "light_controller/simulate", "date": "2027-06-15"})
+    assert (await ws.receive_json())["result"]["modes"][12 * 60] == "day"
+
+    old = {"date": "2026-12-01", "lights": {"light.lamp": [0] * 1440}, "modes": [None] * 1440, "ctx": {}, "ov": []}
+    await ws.send_json({"id": 5, "type": "light_controller/import_history", "days": [old, {**old, "date": "2026-12-07"}]})
+    assert (await ws.receive_json())["result"]["stored"] == ["2026-12-01"]  # never today
+    await ws.send_json({"id": 6, "type": "light_controller/history", "date": "2026-12-01"})
+    assert (await ws.receive_json())["result"]["lights"]["light.lamp"][0] == 0

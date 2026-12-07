@@ -5,6 +5,10 @@ light_controller/journal   {hours}           mode changes, decisions and people'
 light_controller/learning  {days}            suggestions with evidence, plus statistics of people's changes
 light_controller/suggestion {key, action}    accept | dismiss | restore a suggestion (accept edits the room config)
 light_controller/import_overrides {records}  add past overrides (e.g. from tools/replay.py) to the journal, then relearn
+light_controller/history_days                the days with light history
+light_controller/history   {date}            one day of light history (see history.py), with names for people
+light_controller/simulate  {date?}           a typical day run through the engine with the live configuration
+light_controller/import_history {days, overwrite?}  store days of light history built elsewhere (never today)
 """
 
 from __future__ import annotations
@@ -29,7 +33,8 @@ ORDER = ["away", "wake", "sleep", "beamer", "wind_down", "evening", "dull", "day
 
 @callback
 def async_register(hass: HomeAssistant) -> None:
-    for fn in (ws_overview, ws_journal, ws_learning, ws_suggestion, ws_import):
+    for fn in (ws_overview, ws_journal, ws_learning, ws_suggestion, ws_import, ws_history_days, ws_history, ws_simulate,
+               ws_import_history):
         websocket_api.async_register_command(hass, fn)
 
 
@@ -274,3 +279,97 @@ async def ws_import(hass: HomeAssistant, connection: websocket_api.ActiveConnect
     await hass.async_add_executor_job(sort_file)
     await c.journal.async_learn()
     connection.send_result(msg["id"], {"added": added, "suggestions": len(c.journal.suggestions)})
+
+
+def _running(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]):
+    entry = _entry(hass)
+    if entry is None:
+        connection.send_error(msg["id"], "not_ready", "Light Controller is not running")
+        return None
+    return entry.runtime_data
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/history_days"})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_history_days(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    c = _running(hass, connection, msg)
+    if c is None:
+        return
+    days = await hass.async_add_executor_job(c.history.days)
+    connection.send_result(msg["id"], {"days": days, "today": dt_util.now().date().isoformat()})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/history", vol.Required("date"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_history(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    c = _running(hass, connection, msg)
+    if c is None:
+        return
+    day = await c.history.async_day(msg["date"])
+    if day is None:
+        connection.send_error(msg["id"], "not_found", f"No light history for {msg['date']}")
+        return
+    ids = {o[3] for o in day.get("ov", []) if len(o[3]) == 32}
+    names = await _users(hass, ids)
+    out = {**day, "ov": [[*o[:3], names.get(o[3], o[3]) or ("HomeKit / switch" if o[2] == "human" else o[2]), *o[4:]]
+                         for o in day.get("ov", [])]}
+    out["mode_info"] = {k: v[0] for k, v in MODE_INFO.items()}
+    connection.send_result(msg["id"], out)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/simulate", vol.Optional("date"): str})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_simulate(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    from datetime import date as date_cls, time as time_cls
+    from zoneinfo import ZoneInfo
+
+    from .controller import light_state
+    from .engine.simulate import simulate
+
+    c = _running(hass, connection, msg)
+    if c is None:
+        return
+    if hass.config.latitude is None or hass.config.longitude is None:
+        connection.send_error(msg["id"], "no_location", "Home Assistant has no home location")
+        return
+    try:
+        d = date_cls.fromisoformat(msg["date"]) if msg.get("date") else dt_util.now().date()
+    except ValueError:
+        connection.send_error(msg["id"], "invalid_date", msg.get("date", ""))
+        return
+    caps = {e: light_state(hass.states.get(e)) for e in c.room_of}
+    caps = {e: ls for e, ls in caps.items() if ls.available}
+    sunrise = {}
+    for day_name, eid in (c.inputs.get("sunrise_helpers") or {}).items():
+        v = c._value(eid)
+        try:
+            sunrise[day_name] = time_cls.fromisoformat(v) if v else None
+        except ValueError:
+            pass
+    tz = ZoneInfo(hass.config.time_zone)
+    rec = await hass.async_add_executor_job(simulate, c.rooms, c.settings, c.curve, d, tz, hass.config.latitude,
+                                            hass.config.longitude, caps, None, sunrise)
+    rec["names"] = {e: _name(hass, e) for e in c.room_of}
+    rec["mode_info"] = {k: v[0] for k, v in MODE_INFO.items()}
+    connection.send_result(msg["id"], rec)
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/import_history", vol.Required("days"): [dict],
+                                  vol.Optional("overwrite", default=False): bool})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_import_history(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    c = _running(hass, connection, msg)
+    if c is None:
+        return
+    stored = []
+    for day in msg["days"]:
+        if not isinstance(day.get("lights"), dict) or len(day.get("modes") or []) != 1440:
+            connection.send_error(msg["id"], "invalid_day", f"{day.get('date')}: needs lights and 1440 modes")
+            return
+        if await c.history.async_import(day, msg["overwrite"]):
+            stored.append(day["date"])
+    connection.send_result(msg["id"], {"stored": stored})
