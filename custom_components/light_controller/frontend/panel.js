@@ -24,6 +24,7 @@ const CONTROL = {
   shadow: ["Shadow", "#6b7480", "The room is in shadow mode: the controller only shows what it would do."],
 };
 const CONTROL_ORDER = ["own", "idle", "dim", "hands", "scene", "self", "shadow", "na"];
+const GROUPS = { control: ["own", "idle"], override: ["hands", "scene", "dim", "self", "shadow"], na: ["na"] };
 const TRIGGER_LABEL = { wake: "wake-up", dull: "dark season", evening: "evening", desk_away: "desk away", beamer_bedtime: "projector bedtime" };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -154,75 +155,127 @@ class LightControllerPanel extends HTMLElement {
     this._wireTips();
   }
 
+  // Right now, condensed: the mode and the desk in one header, the lights in three groups (under control, overridden,
+  // unreachable), a chart of the last hours as recorded and the next hours as planned; how it decides is folded away.
   _now(ov) {
     const col = this._color(ov.mode);
-    const all = ov.rooms.flatMap((r) => r.lights);
-    const n = (k) => all.filter((l) => l.control === k).length;
-    const inCtl = n("own") + n("idle");
-    const hl = this._hl;
-    // mode
-    const ctxChips = (ov.context || []).map(([k, v]) => `<span class="n-chip">${esc(k)} <b>${esc(v)}</b></span>`).join("");
-    const mode = `<section class="card pad n-mode" style="--mode:${col}">
-      <div class="n-h">Mode</div>
-      <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:nowrap">
-        <div class="badge"><ha-icon icon="${MODE_ICON[ov.mode] || "mdi:lightbulb"}"></ha-icon></div>
-        <div class="grow">
-          <div class="mode">${esc(ov.mode_title)}</div>
-          <div class="muted">since ${hm(ov.mode_since)}</div>
-          <p>${esc((ov.ladder.find((r) => r.hit) || {}).text || "")} ${esc(ov.mode_does)}</p>
-        </div>
-        <div class="curve" title="Lights that follow the day use this colour and stay below this brightness">
-          <div class="swatch" style="background:${kelvinColor(ov.curve.kelvin)}"></div>
-          <div><b>${ov.curve.kelvin ?? "–"} K</b><br><span class="muted">max ${ov.curve.cap ?? "–"} %</span></div>
-        </div>
+    const all = ov.rooms.flatMap((r) => r.lights.map((l) => ({ ...l, room: r })));
+    const group = (keys) => all.filter((l) => keys.includes(l.control)).sort((a, b) => (b.state === "on") - (a.state === "on"));
+    const ctl = group(GROUPS.control), over = group(GROUPS.override), na = group(GROUPS.na);
+    const pills = (ls, note) => ls.map((l) => this._pill(l, note)).join("");
+    const desk = this._deskLine(ov);
+    const header = `<section class="card pad c-head" style="--mode:${col}">
+      <div class="badge sm"><ha-icon icon="${MODE_ICON[ov.mode] || "mdi:lightbulb"}"></ha-icon></div>
+      <div class="grow">
+        <div class="c-mode">${esc(ov.mode_title)} <span class="muted">since ${hm(ov.mode_since)}</span>
+          <span class="curve sm" title="Lights that follow the day use this colour and stay below this brightness"><span class="swatch" style="background:${kelvinColor(ov.curve.kelvin)}"></span>${ov.curve.kelvin ?? "–"} K · ≤ ${ov.curve.cap ?? "–"} %</span></div>
+        ${desk ? `<div class="c-desk">${desk}</div>` : ""}
       </div>
-      <div class="n-chips">${ctxChips}</div>
     </section>`;
-    // control
-    const bar = CONTROL_ORDER.map((k) => n(k) ? `<span title="${esc(CONTROL[k][0])}: ${n(k)}" style="width:${(n(k) / all.length) * 100}%;background:${CONTROL[k][1]}"></span>` : "").join("");
-    const legend = CONTROL_ORDER.filter((k) => n(k) || ["own", "dim", "idle"].includes(k)).map((k) => `
-      <button class="n-leg ${hl === k ? "on" : ""}" data-act="hl" data-v="${k}" title="${esc(CONTROL[k][2])}">
-        <i style="background:${CONTROL[k][1]}"></i>${esc(CONTROL[k][0])}<span class="c">${n(k)}</span></button>`).join("");
-    const stuck = all.filter((l) => l.control === "dim" && l.why.includes("settled at the desk"));
-    const warn = stuck.length ? `<div class="n-warn"><b>${stuck.length} light${stuck.length > 1 ? "s are" : " is"} on that the controller won't switch off.</b>
-      It wants ${stuck.length > 1 ? "them" : "it"} off (settled at the desk), but someone else switched ${stuck.length > 1 ? "them" : "it"} on, so it only dims: ${stuck.map((l) => esc(l.name)).join(", ")}.</div>` : "";
-    const control = `<section class="card pad">
-      <div class="n-h">Control</div>
-      <div><span class="n-big">${inCtl}</span> <span class="muted">of ${all.length} lights fully under control</span></div>
-      <div class="n-bar">${bar}</div>
-      <div class="n-legend">${legend}</div>${warn}
+    const lights = `<section class="card pad c-lights">
+      <div class="c-grp"><div class="c-h"><i style="background:${CONTROL.own[1]}"></i>Under control <span class="c">${ctl.length}</span></div><div class="c-pills">${pills(ctl)}</div></div>
+      ${over.length ? `<div class="c-grp"><div class="c-h"><i style="background:${CONTROL.hands[1]}"></i>Manual override <span class="c">${over.length}</span></div><div class="c-pills">${pills(over, true)}</div></div>` : ""}
+      ${na.length ? `<div class="c-grp"><div class="c-h"><i style="background:${CONTROL.na[1]}"></i>Unreachable <span class="c">${na.length}</span></div><div class="c-pills">${pills(na)}</div></div>` : ""}
+      ${all.filter((l) => this._open.has("l:" + l.entity_id)).map((l) => `<div class="c-trace">${this._trace(l, ov)}</div>`).join("")}
     </section>`;
-    return `<div class="n-top">${mode}${control}${this._next(ov)}</div>
-      ${this._today(ov)}
-      <div class="n-model">
-        <section class="card pad">
-          <div class="n-h">1 · Which mode? <span class="muted" style="text-transform:none;letter-spacing:0">first “yes” wins</span></div>
-          <ol class="n-ladder">${ov.ladder.map((r) => `
-            <li class="${r.hit ? "hit" : r.checked ? "no" : "skip"}" style="--mode:${this._color(r.mode)}">
-              <span class="dot"></span><div><div class="t">${esc(r.title)}${r.hit ? ` <span class="n-win">ACTIVE</span>` : ""}</div>
-              <div class="x">${esc(r.checked ? r.text : "Not checked: a mode above already applies.")}</div></div></li>`).join("")}</ol>
-        </section>
-        <section class="card pad">
-          <div class="n-h">2 · Mode → modifiers → each light</div>
-          <div class="n-flow">
-            <div class="n-box"><h4>Mode switches on</h4>${Object.entries(ov.triggers).map(([k]) => {
-              const on = this._activeTriggers(ov).has(k);
-              return `<div class="n-r"><span class="${on ? "n-on" : "n-off"}">${esc(TRIGGER_LABEL[k] || k)}</span><span class="${on ? "n-on" : "muted"}">${on ? "active" : "–"}</span></div>`;
-            }).join("")}<div class="small" style="margin-top:6px">Each light lists which of these switch it on.</div></div>
-            <div class="n-arrow">→</div>
-            <div class="n-box"><h4>Modifiers</h4>${(ov.modifiers || []).map((m) => `
-              <div class="n-mod ${m.active ? "on" : ""}"><span class="sw"></span><div>${esc(m.title)}<div class="small">${esc(m.text)}</div></div></div>`).join("")}</div>
-            <div class="n-arrow">→</div>
-            <div class="n-box"><h4>Per light: what may it do?</h4>
-              ${[["Controller switched it on", "may switch off"], ["Someone else switched it on", "dim / warm only"], ["Changed by hand", "hands off ≤ 3 h"],
-                 ["Scene pressed", "scene = new base"], ["Own timer (self-managed)", "never touched"], ["Room in shadow mode", "only shows"]]
-                .map(([a, b]) => `<div class="n-r"><span>${a}</span><span class="muted">${b}</span></div>`).join("")}</div>
-          </div>
-          <div class="small">Click a light below for its full decision trace; click a Control entry above to highlight those lights.</div>
-        </section>
+    return `${header}${lights}${this._chart(ov, all)}
+      <details class="card pad c-more"><summary>How it decides</summary>
+        <div class="n-h" style="margin-top:12px">Which mode? <span class="muted" style="text-transform:none;letter-spacing:0">first “yes” wins</span></div>
+        <ol class="n-ladder">${ov.ladder.map((r) => `
+          <li class="${r.hit ? "hit" : r.checked ? "no" : "skip"}" style="--mode:${this._color(r.mode)}">
+            <span class="dot"></span><div><div class="t">${esc(r.title)}${r.hit ? ` <span class="n-win">ACTIVE</span>` : ""}</div>
+            <div class="x">${esc(r.checked ? r.text : "Not checked: a mode above already applies.")}</div></div></li>`).join("")}</ol>
+        <div class="n-h" style="margin-top:14px">Modifiers</div>
+        ${(ov.modifiers || []).map((m) => `<div class="n-mod ${m.active ? "on" : ""}"><span class="sw"></span><div>${esc(m.title)}<div class="small">${esc(m.text)}</div></div></div>`).join("")}
+        <div class="n-h" style="margin-top:14px">Rooms</div>
+        <div class="c-rooms">${ov.rooms.map((r) => `<span class="c-room">${esc(r.name)} <span class="status s-${r.status}" title="${esc(STATUS[r.status][1])}">${STATUS[r.status][0]}</span>
+          ${r.live_entity ? `<button class="live ${r.live ? "on" : ""}" data-act="live" data-v="${r.live_entity}" data-on="${r.live ? 1 : 0}">${r.live ? "Live" : "Shadow"}</button>` : ""}</span>`).join("")}</div>
+        <div class="n-h" style="margin-top:14px">All modes</div>${this._legendModes(ov)}
+      </details>`;
+  }
+
+  // At the desk: for how long, and what that does or will do (settling fades the other rooms out).
+  _deskLine(ov) {
+    const at = (ov.context || []).find(([k]) => k === "At the desk");
+    if (!at || at[1] === "no") return (ov.modifiers || []).find((m) => m.key === "desk_away" && m.active) ? "Away from the desk: the rest of the flat is bright" : "";
+    const settled = (ov.modifiers || []).find((m) => m.key === "settled");
+    let what = "";
+    if (settled?.active) what = " · settled: the other rooms are faded out";
+    else if (settled) {
+      const ev = (ov.next?.events || []).find((e) => !e.mode && e.off.length >= 2);
+      if (ev && new Date(ev.time) - Date.now() < 30 * 60000) what = ` · settles at ${hm(ev.time)}: ${ev.off.length} lights in the other rooms fade out`;
+    }
+    return `<ha-icon icon="mdi:desk"></ha-icon> At the desk <b>${esc(at[1])}</b>${esc(what)}`;
+  }
+
+  _pill(l, note) {
+    const on = l.state === "on";
+    const glow = on ? (l.rgb ? `rgb(${l.rgb.join(",")})` : l.kelvin ? kelvinColor(l.kelvin) : "#f5c46b") : "transparent";
+    const c = CONTROL[l.control] || CONTROL.idle;
+    const why = note ? (l.control === "hands" && l.room.manual_until ? `by hand · back at ${hm(l.room.manual_until)}` : l.control === "dim" ? "switched on by someone else" : c[0].toLowerCase()) : "";
+    const open = this._open.has("l:" + l.entity_id);
+    return `<button class="c-pill ${on ? "on" : ""} ${open ? "open" : ""}" data-act="toggle" data-v="l:${esc(l.entity_id)}" title="${esc(`${l.room.name} · ${c[2]}\n${l.text}`)}">
+      <span class="dot" style="--glow:${glow}"></span>${esc(l.name.replace(/\s+main$/i, ""))}${on && l.brightness != null ? `<span class="v">${l.brightness}%</span>` : ""}${why ? `<span class="w">${esc(why)}</span>` : ""}</button>`;
+  }
+
+  _trace(l, ov) {
+    const c = CONTROL[l.control] || CONTROL.idle, reason = l.why.split(": ").slice(1).join(": ");
+    return `<b>${esc(l.name)}</b> <span class="muted">${esc(l.room.name)}</span>
+      <div class="n-trace">
+      <div><span class="k">wants</span>${esc(l.why === "-" ? "not managed" : `${l.kind}: ${reason}`)}</div>
+      <div><span class="k">who has it</span>${esc(c[2])}</div>
+      <div><span class="k">can set</span>${esc(l.can)}${l.follow_curve ? ", follows the day curve" : ""}</div>
+      <div class="fin"><span class="k">result</span>${esc(l.text)}</div>
+      ${l.on_in.length ? `<div><span class="k">on in</span>${l.on_in.map((x) => esc(TRIGGER_LABEL[x] || x)).join(", ")}${l.beamer_off ? " · off for the projector" : ""}</div>` : ""}</div>`;
+  }
+
+  // The last hours as recorded (filled) and the next hours as the look-ahead plans them (outlined), one lane per light
+  // that is on at some point in the window, the modes as a band on top and a line at now.
+  _chart(ov, all) {
+    const rec = ov.recent, nx = ov.next;
+    if (!rec && !nx?.levels) return "";
+    const now = new Date(ov.now), W = 12 * 60, t0 = new Date(now - 6 * 3600e3), X = (d) => (new Date(d) - t0) / 60000;
+    const level = (v) => (v == null || v === -1 ? null : Array.isArray(v) ? v : v === 0 ? 0 : [v, null]);
+    const lanes = [];
+    for (const l of all) {
+      const past = [], plan = [];
+      const r = rec?.lights?.[l.entity_id] || [];
+      const rs = rec ? X(rec.start) : 0;
+      r.forEach((v, i) => { const lv = level(v); if (lv) past.push([rs + i * rec.step, rs + (i + 1) * rec.step, lv]); });
+      const p = nx?.levels?.[l.entity_id];
+      if (p) {
+        const ps = X(nx.start);
+        p.forEach(([m, v], i) => { const z = i + 1 < p.length ? p[i + 1][0] : W; if (v > 0) plan.push([ps + m, ps + z, [v, null]]); });
+      }
+      const seen = past.some(([, , lv]) => lv !== 0) || plan.length;
+      if (seen) lanes.push({ l, past: past.filter(([, , lv]) => lv !== 0), plan });
+    }
+    if (!lanes.length) return "";
+    const clip = (a, b) => [Math.max(0, a), Math.min(W, b)];
+    const rects = (segs, cls, k) => segs.map(([a, b, lv]) => { const [x, z] = clip(a, b); if (z <= x) return "";
+      const h = Math.max(1.5, (lv[0] / 100) * 12); const fill = lv[1] ? kelvinColor(lv[1]) : k;
+      return `<rect class="${cls}" x="${x}" y="${14 - h}" width="${z - x}" height="${h}" style="--f:${fill}"/>`; }).join("");
+    const nowX = X(now);
+    // modes: recorded, then planned
+    const modes = [];
+    (rec?.modes || []).forEach((m, i) => { if (m) modes.push([X(rec.start) + i * rec.step, X(rec.start) + (i + 1) * rec.step, m]); });
+    let cur = ov.mode, from = nowX;
+    for (const [tm, m] of nx?.modes || []) { modes.push([from, X(tm), cur, 1]); cur = m; from = X(tm); }
+    modes.push([from, W, cur, 1]);
+    const band = modes.map(([a, b, m, f]) => { const [x, z] = clip(a, b); return z > x ? `<rect x="${x}" y="0" width="${z - x}" height="5" fill="${this._color(m)}" opacity="${f ? 0.45 : 0.9}"><title>${esc(ov.modes.find((q) => q.mode === m)?.title || m)}</title></rect>` : ""; }).join("");
+    // whole hours, every three, short: "15" or "3 PM" as the locale has it
+    const hours = [], first = new Date(t0); first.setMinutes(60, 0, 0);
+    for (let d = first; d - t0 < W * 60000; d = new Date(d.getTime() + 3 * 3600e3))
+      hours.push(`<span style="left:${(X(d) / W) * 100}%">${d.toLocaleTimeString([], { hour: "numeric" })}</span>`);
+    const row = (lab, svg, cls = "") => `<div class="c-lab ${cls}">${lab}</div><svg class="c-lane ${cls}" viewBox="0 0 ${W} 14" preserveAspectRatio="none">${svg}<line class="now" x1="${nowX}" x2="${nowX}" y1="0" y2="14"/></svg>`;
+    return `<section class="card pad c-chart">
+      <div class="c-h">Last 6 h · next 6 h <span class="c-key"><i class="rec"></i>recorded <i class="plan"></i>planned</span></div>
+      <div class="c-grid">
+        ${row("Mode", band, "mode")}
+        ${lanes.map(({ l, past, plan }) => row(esc(l.name.replace(/\s+main$/i, "")), rects(past, "rec", "#f5c46b") + rects(plan, "plan", "#f5c46b"))).join("")}
+        <div class="c-hours">${hours.join("")}</div>
       </div>
-      <div class="rooms">${ov.rooms.map((r) => this._room(r, ov)).join("")}</div>
-      <details class="card pad n-modes"><summary>All modes</summary>${this._legendModes(ov)}</details>`;
+    </section>`;
   }
 
   _activeTriggers(ov) {
@@ -853,6 +906,52 @@ span.key.k-mode{border-radius:3px}span.key.k-ok{border-radius:50%;background:var
 .haxis{display:flex;justify-content:space-between;font-size:10px;color:var(--secondary-text-color);width:216px}
 details summary{cursor:pointer}
 .gtip{position:fixed;z-index:10;background:var(--card-background-color);color:var(--primary-text-color);border:1px solid var(--divider-color);box-shadow:0 4px 16px rgba(0,0,0,.25);border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.4;pointer-events:none}
+
+  /* Right now, condensed */
+  .c-head { display: flex; align-items: center; gap: 12px; }
+  .badge.sm { width: 38px; height: 38px; flex: none; }
+  .badge.sm ha-icon { --mdc-icon-size: 22px; }
+  .c-mode { font-size: 17px; font-weight: 600; }
+  .c-mode .muted { font-size: 13px; font-weight: 400; }
+  .c-desk { margin-top: 3px; font-size: 13px; color: var(--secondary-text-color); }
+  .c-desk ha-icon { --mdc-icon-size: 15px; vertical-align: -2px; margin-right: 2px; }
+  .c-desk b { color: var(--primary-text-color); }
+  .curve.sm { display: inline-flex; align-items: center; gap: 5px; margin-left: 6px; font-size: 12.5px; font-weight: 400; color: var(--secondary-text-color); white-space: nowrap; }
+  .curve.sm .swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .c-key { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .c-key i { width: 14px; height: 8px; border-radius: 2px; display: inline-block; }
+  .c-key i.rec { background: #f5c46b; }
+  .c-key i.plan { background: rgba(245, 196, 107, .25); border: 1px dashed #f5c46b; box-sizing: border-box; margin-left: 6px; }
+  .c-lights { display: flex; flex-direction: column; gap: 10px; }
+  .c-h { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--secondary-text-color); display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .c-h i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .c-h .c { font-weight: 500; opacity: .7; }
+  .c-h .muted { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .c-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+  .c-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 7px; border-radius: 999px; border: 1px solid var(--divider-color);
+    background: none; color: var(--secondary-text-color); font: inherit; font-size: 12.5px; cursor: pointer; }
+  .c-pill.on { color: var(--primary-text-color); }
+  .c-pill.open { border-color: var(--primary-text-color); }
+  .c-pill .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--glow); border: 1px solid var(--divider-color); flex: none; }
+  .c-pill.on .dot { border-color: transparent; box-shadow: 0 0 6px var(--glow); }
+  .c-pill .v { opacity: .65; font-variant-numeric: tabular-nums; }
+  .c-pill .w { opacity: .65; font-size: 11.5px; }
+  .c-trace { border-top: 1px solid var(--divider-color); padding-top: 8px; font-size: 13px; }
+  .c-grid { display: grid; grid-template-columns: minmax(56px, 110px) 1fr; column-gap: 8px; row-gap: 3px; position: relative; align-items: center; }
+  @media (max-width: 600px) { .c-grid { grid-template-columns: 76px 1fr; } }
+  .c-lab { font-size: 11.5px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .c-lane { width: 100%; height: 14px; display: block; background: color-mix(in srgb, var(--primary-text-color) 4%, transparent); border-radius: 3px; }
+  .c-lane.mode { height: 8px; background: none; }
+  .c-lab.mode { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; }
+  .c-lane rect.rec { fill: var(--f); }
+  .c-lane rect.plan { fill: var(--f); fill-opacity: .25; stroke: var(--f); stroke-width: 1; stroke-dasharray: 3 2; vector-effect: non-scaling-stroke; }
+  .c-lane line.now { stroke: var(--primary-text-color); stroke-width: 1.5; vector-effect: non-scaling-stroke; opacity: .8; }
+  .c-hours { grid-column: 2; position: relative; height: 14px; font-size: 10.5px; color: var(--secondary-text-color); }
+  .c-hours span { position: absolute; transform: translateX(-50%); }
+  .c-rooms { display: flex; flex-wrap: wrap; gap: 8px; }
+  .c-room { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+  .c-more summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--secondary-text-color); }
+  main > .card + .card { margin-top: 10px; }
 `;
 
 customElements.define("light-controller-panel", LightControllerPanel);

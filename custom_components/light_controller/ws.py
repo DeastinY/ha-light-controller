@@ -118,7 +118,7 @@ def ws_overview(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
         "curve": {"kelvin": res.kelvin if res else None, "cap": res.brightness_cap if res else None},
         "triggers": TRIGGER_TEXT, "rooms": rooms,
         "flags": res.flags if res else {}, "modifiers": _modifiers(c, res), "context": _context(hass, c),
-        "next": c.projection, "today": _today_modes(c),
+        "next": c.projection, "today": _today_modes(c), "recent": _recent(c),
     })
 
 
@@ -206,6 +206,27 @@ def _context(hass: HomeAssistant, c) -> list[list]:
         h = c.daylight_h
         out.append(["Daylight", f"{int(h)} h {round((h % 1) * 60)} min"])
     return out
+
+
+RECENT_H, RECENT_STEP = 6, 2   # the Right now chart: the last hours of samples, one in every few minutes
+
+
+def _recent(c) -> dict | None:
+    """The last RECENT_H hours of today's light history, every RECENT_STEP minutes: {"start": iso, "step": minutes,
+    "lights": {entity: [null | -1 | 0 | [brightness, kelvin]]}, "modes": [...]} (today only: not before midnight)."""
+    day, now = c.history.today, dt_util.now()
+    if not day or day.get("date") != now.date().isoformat():
+        return None
+    m = now.hour * 60 + now.minute
+    m0 = max(0, m - RECENT_H * 60)
+    m0 -= m0 % RECENT_STEP
+
+    def pick(arr: list) -> list:
+        return arr[m0:m + 1:RECENT_STEP]
+
+    return {"start": now.replace(hour=m0 // 60, minute=m0 % 60, second=0, microsecond=0).isoformat(), "step": RECENT_STEP,
+            "lights": {e: pick(a) for e, a in day.get("lights", {}).items() if e in c.room_of},
+            "modes": pick(day.get("modes") or [])}
 
 
 def _today_modes(c) -> list[list]:

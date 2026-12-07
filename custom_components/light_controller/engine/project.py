@@ -22,7 +22,10 @@ BIG_STEP = 15  # brightness points that count as a visible dim/brighten
 
 def project(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inputs, st: EngineState,
             latitude: float | None, longitude: float | None, hours: float = 12) -> dict:
-    """Return {"events": [...], "modes": [[iso, mode], ...]} for the next `hours`."""
+    """Return {"events": [...], "modes": [[iso, mode], ...], "start": iso, "levels": {...}} for the next `hours`.
+
+    `levels` is each light's planned level where it changes, as [minutes after `start`, level]: -1 unavailable,
+    0 off, else brightness in % (a fade shows as the steps it is made of)."""
     st = copy.deepcopy(st)
     lights = dict(inp.lights)
     motion = {r.motion_sensor for r in rooms if r.kind is RoomKind.PASSAGE and r.motion_sensor}
@@ -33,6 +36,8 @@ def project(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: 
     events: list[dict] = []
     modes: list[list] = []
     last_mode = st.mode
+    start = t
+    levels = {e: [[0, _level(ls)]] for e, ls in lights.items()}
     while t <= end:
         if latitude is not None and longitude is not None:
             el, rising = elevation(t, latitude, longitude)
@@ -65,8 +70,18 @@ def project(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: 
                 kelvin=(c.look.kelvin if c.look.kelvin is not None else old.kelvin) if c.look.on else old.kelvin)
         if ev["mode"] or ev["on"] or ev["off"] or ev["dim"] or ev["bright"]:
             events.append(ev)
+        minute = int((t - start).total_seconds() // 60)
+        for c in res.commands:
+            if c.entity_id in levels and levels[c.entity_id][-1][1] != (lv := _level(lights[c.entity_id])):
+                levels[c.entity_id].append([minute, lv])
         t += timedelta(minutes=1)
-    return {"events": _merge(events), "modes": modes}
+    return {"events": _merge(events), "modes": modes, "start": start.isoformat(), "levels": levels}
+
+
+def _level(ls) -> int:
+    if ls is None or not ls.available:
+        return -1
+    return (ls.brightness if ls.brightness is not None else 100) if ls.on else 0
 
 
 def _merge(events: list[dict]) -> list[dict]:

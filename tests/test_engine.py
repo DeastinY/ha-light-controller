@@ -814,6 +814,10 @@ def test_projection_finds_the_next_change_without_touching_the_live_state():
     first = out["events"][0]
     assert first["time"].startswith("2026-12-02T11:10") and set(first["off"]) >= {"light.lamp", "light.tree"}
     assert any(m == "evening" for _, m in out["modes"])  # the sun sets within 8 h
+    lamp = out["levels"]["light.lamp"]
+    assert lamp[0][1] > 0 and lamp[-1][1] > 0  # on now, back on in the evening
+    assert any(lv == 0 for _, lv in lamp)       # off in between: the settled fade, planned
+    assert all(a < b for (a, _), (b, _) in zip(lamp, lamp[1:]))
 
 
 def test_adoption_waits_for_lights_that_come_up_late():
