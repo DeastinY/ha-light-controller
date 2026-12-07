@@ -163,6 +163,7 @@ class Inputs:
     foreign_changes: frozenset[str] = frozenset()  # lights changed by someone else since last tick
     scene_changes: dict[str, str] = field(default_factory=dict)  # light -> scene that changed it
     others_home: bool = False  # one of the other people (inputs.others) is home
+    coffee: bool = False  # a coffee is being made (inputs.coffee, e.g. the espresso machine's "shot running")
     daylight_h: float | None = None  # today's day length at the home's location (None: unknown, never dark season)
 
 

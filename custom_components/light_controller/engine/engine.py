@@ -251,7 +251,8 @@ def _desk_away(c_rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: En
 
 def _desk_settled(c_rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineState, mode: Mode) -> bool:
     """At the desk for a while: the rest of the flat is not needed."""
-    if s.desk_settled_min is None or mode not in (Mode.DAY, Mode.DULL, Mode.EVENING):
+    # daytime only: in the evening either everyone is out or everyone is home, so the flat stays lit
+    if s.desk_settled_min is None or mode not in (Mode.DAY, Mode.DULL):
         return False
     if inp.others_home:  # the rest of the flat is someone else's too
         return False
@@ -392,6 +393,11 @@ def _bedroom(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
                 else:
                     out[lc.entity_id] = Target("off", None, "morning over")
                 continue
+        if (inp.coffee and st.wake_date == today and now < _at(now, s.wake_end)
+                and inp.lights.get(lc.entity_id, LightState(available=False)).on):
+            # the morning coffee: the day has started, the bedroom is not needed any more
+            out[lc.entity_id] = Target("off", Look(False, transition=30), "coffee: the day has started")
+            continue
         if i == 0 and wt is not None and ctx.mode is Mode.WAKE:
             _win, start, full = wt
             if start <= now < full:

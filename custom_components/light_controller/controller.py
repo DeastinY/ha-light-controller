@@ -132,7 +132,7 @@ class Controller:
     def watched(self) -> list[str]:
         ents = set(self.room_of) | sensor_entities(self.rooms)
         i = self.inputs
-        ents |= {e for e in (i.get("person"), i.get("focus"), i.get("beamer"), i.get("sun", "sun.sun")) if e}
+        ents |= {e for e in (i.get("person"), i.get("focus"), i.get("beamer"), i.get("coffee"), i.get("sun", "sun.sun")) if e}
         ents |= set((i.get("sunrise_helpers") or {}).values())
         ents |= set(self.others)
         return sorted(ents)
@@ -346,6 +346,7 @@ class Controller:
             foreign_changes=foreign,
             scene_changes=scenes,
             others_home=any(self._value(e) == "home" for e in self.others),
+            coffee=self._value(i.get("coffee")) == "on",
             daylight_h=self.daylight_h,
         )
 

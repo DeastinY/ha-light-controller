@@ -47,12 +47,12 @@ class Sim:
         self.daylight = 12.0  # hours of daylight today: bright season unless a test says otherwise
 
     def tick(self, now: datetime, *, home=True, focus=False, beamer=False, sun=-20.0, foreign=(), scenes=None, sunrise=time(8, 30),
-             others=False):
+             others=False, coffee=False):
         self.rooms = ROOMS
         self.last_inputs = Inputs(
             now=now, sun_elevation=sun, sun_rising=now.hour < 12, home=home, focus=focus, beamer=beamer, sunrise_full=sunrise,
             lights=dict(self.lights), sensors=dict(self.sensors), foreign_changes=frozenset(foreign), scene_changes=scenes or {},
-            others_home=others, daylight_h=self.daylight)
+            others_home=others, daylight_h=self.daylight, coffee=coffee)
         res = self.res = step(ROOMS, self.s, CurveSettings(), self.last_inputs, self.st)
         for c in res.commands:
             old = self.lights[c.entity_id]
@@ -413,25 +413,26 @@ def test_settled_at_the_desk_fades_out_the_rest_of_the_flat():
     from dataclasses import replace
 
     sim = Sim()
+    sim.daylight = 8.2  # dark season: the daytime lights are on
     sim.s = replace(sim.s, desk_settled_min=10)
-    sim.tick(at(18), sun=-10)
+    sim.tick(at(11), sun=5)
     assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on
     sim.sensors["binary_sensor.desk"] = True
-    sim.tick(at(18, 5), sun=-10)
-    sim.tick(at(18, 14), sun=-10)
+    sim.tick(at(11, 5), sun=5)
+    sim.tick(at(11, 14), sun=5)
     assert sim.lights["light.lamp"].on  # not long enough yet
-    res = sim.tick(at(18, 16), sun=-10)
+    res = sim.tick(at(11, 16), sun=5)
     assert not sim.lights["light.lamp"].on and not sim.lights["light.tree"].on
     assert all(c.look.transition == 120 for c in res.commands if c.entity_id in ("light.lamp", "light.tree"))
     sim.sensors["binary_sensor.motion"] = True  # someone else walks through the hall: the motion light still works
-    sim.tick(at(18, 20), sun=-10)
+    sim.tick(at(11, 20), sun=5)
     assert sim.lights["light.hall"].on and not sim.lights["light.lamp"].on
     sim.sensors["binary_sensor.motion"] = False
     sim.sensors["binary_sensor.desk"] = False
-    sim.tick(at(18, 30), sun=-10)
-    sim.tick(at(18, 30) + timedelta(seconds=15), sun=-10)
+    sim.tick(at(11, 30), sun=5)
+    sim.tick(at(11, 30) + timedelta(seconds=15), sun=5)
     assert not sim.lights["light.lamp"].on  # a few seconds away do not bring it back
-    sim.tick(at(18, 31), sun=-10)
+    sim.tick(at(11, 31), sun=5)
     assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on  # up from the desk: the evening lights return
 
 
@@ -441,8 +442,8 @@ def test_settled_at_the_desk_leaves_lights_alone_that_someone_else_set():
     sim = Sim(light_lamp=LightState(on=True, brightness=40, kelvin=2700))  # on before the controller did anything
     sim.s = replace(sim.s, desk_settled_min=10)
     sim.sensors["binary_sensor.desk"] = True
-    sim.tick(at(18), sun=-10)
-    sim.tick(at(18, 20), sun=-10)
+    sim.tick(at(11), sun=5)
+    sim.tick(at(11, 20), sun=5)
     assert sim.lights["light.lamp"].on and not sim.lights["light.tree"].on
 
 
@@ -463,15 +464,16 @@ def test_settled_at_the_desk_only_when_nobody_else_is_home():
     from dataclasses import replace
 
     sim = Sim()
+    sim.daylight = 8.2  # dark season: the daytime lights are on
     sim.s = replace(sim.s, desk_settled_min=10)
-    sim.tick(at(18), sun=-10, others=True)
+    sim.tick(at(11), sun=5, others=True)
     sim.sensors["binary_sensor.desk"] = True
-    sim.tick(at(18, 5), sun=-10, others=True)
-    sim.tick(at(18, 30), sun=-10, others=True)
+    sim.tick(at(11, 5), sun=5, others=True)
+    sim.tick(at(11, 30), sun=5, others=True)
     assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on  # someone else is home: the flat stays lit
-    sim.tick(at(18, 31), sun=-10)
+    sim.tick(at(11, 31), sun=5)
     assert not sim.lights["light.lamp"].on  # they left: settled after all
-    sim.tick(at(18, 40), sun=-10, others=True)
+    sim.tick(at(11, 40), sun=5, others=True)
     assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on  # they came back: the lights return
 
 
@@ -722,3 +724,29 @@ def test_getting_up_in_the_night_keeps_the_onset_and_no_onset_uses_the_helper():
     late.s = _wake_settings(wake_latest=time(10, 0))
     _night(late, 3, 0, at(4, 0, day=3))  # 03:00 + 8 h = 11:00, clamped
     assert predicted_wake(late.last_inputs, late.s, late.st) == at(10, 0, day=3)
+
+
+def test_morning_coffee_switches_the_bedroom_off():
+    sim = Sim()
+    t = at(7, 0, day=5)  # Saturday
+    while t <= at(8, 40, day=5):
+        sim.tick(t, focus=t < at(8, 35, day=5), sun=-5)
+        t += timedelta(minutes=5)
+    assert sim.lights["light.bed"].on  # the ramp ran and the bedroom stays on
+    res = sim.tick(at(8, 50, day=5), sun=-3, coffee=True)
+    assert not sim.lights["light.bed"].on and "coffee" in res.targets["light.bed"][1]
+    sim.tick(at(8, 51, day=5), sun=-3)
+    sim.human(at(9, 0, day=5), "light.bed", True, sun=-2)  # switched on again by hand: stays on
+    sim.tick(at(9, 5, day=5), sun=-2)
+    assert sim.lights["light.bed"].on
+
+
+def test_settled_at_the_desk_does_not_apply_in_the_evening():
+    from dataclasses import replace
+    sim = Sim()
+    sim.s = replace(sim.s, desk_settled_min=10, desk_settled_until=None)
+    sim.tick(at(18), sun=-10)
+    sim.sensors["binary_sensor.desk"] = True
+    for m in (5, 20, 40):
+        sim.tick(at(18, m), sun=-10)
+    assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on

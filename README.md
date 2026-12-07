@@ -53,6 +53,12 @@ sensor shows `fell_asleep` and `predicted_wake`. An early morning (`early_full`)
 A dedicated sleep signal works best as `inputs.focus`: an `input_boolean` that an iOS Shortcuts automation switches on
 and off with the Sleep Focus (the Companion app's Focus sensor is on for every Focus).
 
+## Morning coffee
+
+With `inputs.coffee` (anything that is `on` while a coffee is made, e.g. the espresso machine's "shot running"), the
+bedroom light goes off (30 s fade) when the first coffee is made after this morning's sunrise ramp, before `wake_end`.
+Switching it on again by hand afterwards is respected.
+
 ## Light history
 
 The recorder keeps about ten days and, for many lights, only on/off. The controller keeps its own history: once a
@@ -110,6 +116,7 @@ Paste one JSON document. Entities are examples.
   "inputs": {
     "person": "person.me",
     "others": ["person.partner"],
+    "coffee": "binary_sensor.espresso_shot_running",
     "focus": "binary_sensor.phone_focus",
     "beamer": "media_player.projector",
     "sun": "sun.sun",
@@ -192,7 +199,7 @@ flat stays in `sleep` until the Focus ends, even if someone walks past the motio
   `passage` room keeps working.
 - `desk_settled_from` / `desk_settled_until` (for example `"09:00"` / `"17:00"`): the settling rule only works between
   these times. When the window ends while you sit at the desk, the faded lights come back as the mode wants them.
-  The rule only works while none of the people in `inputs.others` is home; when one comes home, the lights return.
+  The rule only works in daytime (`day`/dark season, not in the evening) and while none of the people in `inputs.others` is home; when one comes home, the lights return.
 
 ## Development
 
