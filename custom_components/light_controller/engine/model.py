@@ -207,6 +207,7 @@ class EngineState:
     dull: bool = False
     quiet_since: datetime | None = None  # Focus on and the flat quiet since (sleep_quiet_min)
     asleep: bool = False  # the Focus counts as sleep (until it ends)
+    curve_kelvin: int | None = None  # the curve's colour temperature at the previous tick
     wake_date: str | None = None  # date the wake ramp ran (once per day)
     wake_motion_date: str | None = None  # date the first-motion flat lights came on
     rooms: dict[str, RoomState] = field(default_factory=dict)

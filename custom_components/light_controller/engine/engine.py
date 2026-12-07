@@ -653,7 +653,10 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
                 rs.held_on.discard(lc.entity_id)
 
     kv = kelvin(now, inp.sun_elevation, cs)
-    prev = kelvin(now - timedelta(minutes=1), inp.sun_elevation, cs)
+    # the previous tick's curve value (in the afternoon the curve follows the sun, so recomputing it for a minute ago
+    # with today's elevation gives the current value and a light that missed a small step would never catch up)
+    prev = st.curve_kelvin if st.curve_kelvin is not None else kelvin(now - timedelta(minutes=1), inp.sun_elevation, cs)
+    st.curve_kelvin = kv
     cap = brightness_cap(now, cs)
     ctx = Context(rooms, s, cs, inp, st, mode, kv, cap, prev, _desk_away(rooms, s, inp, st, mode), _early(inp, s))
     ctx.settled = _desk_settled(rooms, s, inp, st, mode)

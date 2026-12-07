@@ -599,3 +599,15 @@ def test_projector_keeps_the_flat_awake_while_the_focus_is_on():
         assert sim.tick(at(21, m), focus=True, beamer=True, sun=-30).mode is Mode.BEAMER
     sim.tick(at(21, 40), focus=True, sun=-30)
     assert sim.tick(at(21, 51), focus=True, sun=-30).mode is Mode.SLEEP
+
+
+def test_lights_follow_the_curve_down_in_the_afternoon():
+    sim = Sim()
+    sim.sensors["sensor.desk_lux"] = 10.0  # dull
+    t, el = at(13, 0), 14.0
+    while t < at(17, 30):
+        sim.tick(t, sun=el)
+        t += timedelta(minutes=1)
+        el -= 0.08  # the setting sun, in 100 K curve steps
+    assert sim.lights["light.lamp"].on
+    assert sim.lights["light.lamp"].kelvin <= kelvin(at(17, 30), el) + 150
