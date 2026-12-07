@@ -461,7 +461,7 @@ class LightControllerPanel extends HTMLElement {
       ? `<h2>The plan${rec ? ` for ${esc(lbl(rec.date))}` : ""}</h2><p class="small">A typical day run through the engine with the live configuration. ${esc(rec?.scenario || "")}
          ${rec?.daylight_h != null ? `Daylight: ${Math.floor(rec.daylight_h)} h ${String(Math.round((rec.daylight_h % 1) * 60)).padStart(2, "0")} min.` : ""} Pick a date to see another season or weekday.</p>`
       : `<h2>What actually happened on ${esc(lbl(this._dsel))}</h2><p class="small">Each light once a minute, the controller's mode on top and the inputs below it.
-         Markers: <b class="mk you">●</b> ${esc(ov.person)} by hand, <b class="mk oth">●</b> someone else, <b class="mk sw">●</b> HomeKit / a switch, ◇ a scene. Dotted: unavailable.
+         Markers: <b class="mk you">●</b> ${esc(ov.person)} by hand, <b class="mk oth">●</b> someone else, <b class="mk sw">●</b> HomeKit / a switch, <b class="mk rec">●</b> reconstructed from the old history (who is unknown), ◇ a scene. Dotted: unavailable.
          ${rec && !(rec.modes || []).some(Boolean) ? "<br><b>Before the Light Controller ran:</b> only on/off was recorded, no modes or brightness." : ""}
          ${rec && rec.imported && (rec.modes || []).some(Boolean) ? "<br>Imported from the recorder: brightness only where the controller set it." : ""}</p>`;
     const body = !rec ? `<p class="muted">${this._err ? esc(this._err) : "Loading…"}</p>` : this._daySvg(rec, !plan, ov);
@@ -535,7 +535,7 @@ class LightControllerPanel extends HTMLElement {
         }
         if (real) for (const [m, , kind, who, to, scene, mode, why] of ovBy[e] || []) {
           const cx = x(m), cy = y + 3;
-          const cls = who === person ? "you" : /HomeKit|switch|automation/i.test(who) ? "sw" : "oth";
+          const cls = who === person ? "you" : /HomeKit|switch|automation/i.test(who) ? "sw" : /reconstructed/.test(who) ? "rec" : "oth";
           const tip = `${names[e] || e}: ${kind === "scene" ? `scene ${scene}` : "by hand"} → ${to} at ${hm2(m)} (${who}); mode ${mi[mode] || mode}; the controller wanted: ${why}`;
           svg += kind === "scene"
             ? `<path class="tip mks" data-tip="${esc(tip)}" d="M${cx} ${cy - 4}L${cx + 4} ${cy}L${cx} ${cy + 4}L${cx - 4} ${cy}Z"/>`
@@ -577,6 +577,7 @@ svg.day .ml{fill:#191919;font-weight:600;pointer-events:none}svg.day .grid{strok
 svg.day .ctx{fill:var(--secondary-text-color);opacity:.55}svg.day .lt{stroke:rgba(120,100,60,.55);stroke-width:.75}svg.day .unav{stroke:var(--secondary-text-color);stroke-dasharray:2 3}
 svg.day .mk{stroke:var(--card-background-color);stroke-width:1.5}svg.day .mk.you,.mk.you{fill:#257de0;color:#257de0}svg.day .mk.oth,.mk.oth{fill:#f47230;color:#f47230}svg.day .mk.sw,.mk.sw{fill:var(--secondary-text-color);color:var(--secondary-text-color)}
 svg.day .unk{fill:transparent;stroke:var(--secondary-text-color);stroke-width:1;stroke-dasharray:3 2}
+svg.day .mk.rec,.mk.rec{fill:#6a4ce2;color:#6a4ce2}
 svg.day .mks{fill:var(--card-background-color);stroke:var(--primary-text-color);stroke-width:1.5}
 .legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:10px;align-items:center}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:5px}
 .legend .kbar{width:90px;background:linear-gradient(90deg,#ff9329,#ffbe78,#ffefdc,#e8f0ff);border:1px solid var(--divider-color)}
