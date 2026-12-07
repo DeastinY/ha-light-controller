@@ -436,6 +436,28 @@ def test_settled_at_the_desk_fades_out_the_rest_of_the_flat():
     assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on  # up from the desk: the evening lights return
 
 
+def test_an_unavailable_desk_sensor_during_a_restart_does_not_restart_the_time_at_the_desk():
+    from dataclasses import replace
+
+    sim = Sim()
+    sim.daylight = 8.2
+    sim.s = replace(sim.s, desk_settled_min=10)
+    sim.sensors["binary_sensor.desk"] = True
+    sim.tick(at(11), sun=5)
+    sat = sim.st.rooms["office"].occupied_since
+    sim.sensors["binary_sensor.desk"] = None  # Home Assistant starting: the sensor is not there yet
+    sim.tick(at(11, 3), sun=5)
+    sim.sensors["binary_sensor.desk"] = True
+    sim.tick(at(11, 4), sun=5)
+    assert sim.st.rooms["office"].occupied_since == sat
+    sim.tick(at(11, 11), sun=5)
+    assert not sim.lights["light.lamp"].on  # settled on time
+    sim.sensors["binary_sensor.desk"] = None  # gone for good: after a while it counts as empty
+    sim.tick(at(11, 12), sun=5)
+    sim.tick(at(11, 23), sun=5)
+    assert not sim.st.rooms["office"].occupied
+
+
 def test_settled_at_the_desk_leaves_lights_alone_that_someone_else_set():
     from dataclasses import replace
 

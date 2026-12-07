@@ -199,6 +199,7 @@ class RoomState:
     # desk
     occupied: bool = False
     occupied_since: datetime | None = None
+    presence_unknown_since: datetime | None = None  # the presence sensor reads unavailable/unknown since (e.g. while HA starts)
     empty_since: datetime | None = None
     stored: dict[str, int] = field(default_factory=dict)  # brightness before the fade
     activity_prev: bool = False  # the activity sensor was active at the previous tick

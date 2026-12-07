@@ -44,6 +44,8 @@ class Target:
     reason: str
 
 
+PRESENCE_UNKNOWN_HOLD = timedelta(minutes=10)  # how long an unavailable presence sensor keeps the last state
+
 def _t(now: datetime) -> time:
     return now.time()
 
@@ -469,7 +471,15 @@ def _passage(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
 def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
     s, inp, now = ctx.s, ctx.inp, ctx.inp.now
     t = _t(now)
-    present = bool(inp.sensors.get(room.presence_sensor)) if room.presence_sensor else False
+    raw = inp.sensors.get(room.presence_sensor) if room.presence_sensor else False
+    if raw is None:
+        # Unknown is not empty: while Home Assistant starts the sensor is unavailable for a moment, and taking that as
+        # "left" would restart the time at the desk (and undo the settled fade). Keep what it was, for a while.
+        rs.presence_unknown_since = rs.presence_unknown_since or now
+        present = rs.occupied and now - rs.presence_unknown_since < PRESENCE_UNKNOWN_HOLD
+    else:
+        rs.presence_unknown_since = None
+        present = bool(raw)
     active = bool(room.activity_sensor and inp.sensors.get(room.activity_sensor) is True)
     if active and not rs.activity_prev and not present:
         # input on the computer after a pause: that is a person sitting down, before the presence sensor notices
