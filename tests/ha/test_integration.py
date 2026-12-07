@@ -251,3 +251,30 @@ async def test_first_start_without_a_store_adopts(hass: HomeAssistant, freezer) 
     st = entry.runtime_data.state
     assert "light.lamp" in st.rooms["living"].auto_on and not st.adopt
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_wled_colour_goes_to_the_segments(hass: HomeAssistant, freezer) -> None:
+    from custom_components.light_controller.controller import kelvin_of_rgb
+
+    assert kelvin_of_rgb([255, 206, 166]) == 4000 and kelvin_of_rgb([255, 0, 0]) is None
+    freezer.move_to("2026-12-02 19:00:00+01:00")
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    on = async_mock_service(hass, "light", "turn_on")
+    cfg = {**CONFIG, "rooms": [{"room_id": "living", "name": "Living room", "kind": "ambient", "lights": [
+        {"entity_id": "light.lamp", "on_in": ["evening"], "companions": ["light.seg"], "colour_companions": True}]}]}
+    hass.states.async_set("light.seg", "off", {"supported_color_modes": ["rgb"]})
+    entry = MockConfigEntry(domain=DOMAIN, data={"config": json.dumps(cfg)}, unique_id=DOMAIN)
+    hass.states.async_set("light.lamp", "off", {"supported_color_modes": ["brightness"]})
+    await _setup(hass, entry)
+    hass.states.async_set("light.lamp", "off", {"supported_color_modes": ["brightness"]})
+    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.light_controller_living_room_live"}, blocking=True)
+    hass.states.async_set("sensor.hall_lux", "4")
+    await hass.async_block_till_done()
+    freezer.tick(2)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    main = [c.data for c in on if c.data["entity_id"] == "light.lamp"]
+    seg = [c.data for c in on if c.data["entity_id"] == ["light.seg"]]
+    assert main and "color_temp_kelvin" not in main[-1]
+    assert seg and "color_temp_kelvin" in seg[-1]
+    await hass.config_entries.async_unload(entry.entry_id)

@@ -140,6 +140,7 @@ Paste one JSON document. Entities are examples.
 | `on_delay_s` | `desk` rooms: switched on this many seconds after sitting down |
 | `evening_light` | `desk` rooms: outside the desk hours the light is on in `evening` mode instead of following presence |
 | `companions` | entities switched on together with the light (e.g. WLED segments) |
+| `colour_companions` | the light's colour lives on its companions (WLED: `_main` has brightness only, the segments RGB): the curve's colour temperature is sent to the companions (Home Assistant converts it to RGB) and read back from the first lit one; a segment set to a real colour is left alone |
 | `self_managed` | something else also drives this light; its changes are not overrides |
 
 `settings` and `curve` override any field of `Settings` and `CurveSettings` in

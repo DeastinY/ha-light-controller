@@ -25,6 +25,7 @@ def light_from_dict(d: dict[str, Any]) -> LightConfig:
         on_delay_s=int(d.get("on_delay_s", 0)),
         evening_light=d.get("evening_light", False),
         companions=tuple(d.get("companions", [])),
+        colour_companions=d.get("colour_companions", False),
         self_managed=d.get("self_managed", False),
     )
 

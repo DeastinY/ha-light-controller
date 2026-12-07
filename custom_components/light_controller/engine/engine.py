@@ -533,7 +533,7 @@ def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
                                     "desk ramp")
                     ctx.fast = True
                 else:
-                    out[e] = Target("on", Look(True, goal), "at the desk")
+                    out[e] = Target("on", Look(True, goal, ctx.kelvin if lc.follow_curve else None), "at the desk")
             else:
                 if ramping and p_ramp < 1:
                     out[e] = Target("adjust", None, "desk ramp")
@@ -609,10 +609,11 @@ def _plan_light(ctx: Context, room: RoomConfig, lc: LightConfig, tg: Target, sof
     if tg.kind == "hold" or not ls.on:
         return None
     # adjust (also "on" for a light that is already on)
-    if room.kind is RoomKind.DESK:
+    desk = room.kind is RoomKind.DESK
+    if desk and not lc.follow_curve:
         return None
     b, kv = ls.brightness, ls.kelvin
-    if ls.dimmable and b is not None:
+    if ls.dimmable and b is not None and not desk:  # desk brightness belongs to presence (ramp/fade), only its colour follows
         if ctx.mode is Mode.WIND_DOWN:
             b = min(b, ctx.cap)
         elif ctx.mode is Mode.BEAMER:

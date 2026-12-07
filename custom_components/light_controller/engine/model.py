@@ -45,6 +45,7 @@ class LightConfig:
     on_delay_s: int = 0  # desk: switched on this long after sitting down (Donut)
     evening_light: bool = False  # desk: outside the desk hours it is an evening light instead of following presence
     companions: tuple[str, ...] = ()  # entities switched on together with it (WLED segments)
+    colour_companions: bool = False  # its colour lives on the companions (WLED main = brightness, segments = RGB)
     self_managed: bool = False  # something else also drives it (own timer, app): its changes are not overrides
 
 

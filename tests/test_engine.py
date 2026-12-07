@@ -774,3 +774,23 @@ def test_settled_at_the_desk_does_not_apply_in_the_evening():
     for m in (5, 20, 40):
         sim.tick(at(18, m), sun=-10)
     assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on
+
+
+def test_desk_light_follows_the_curve_colour_but_not_its_brightness():
+    from engine.config import rooms_from_list as rfl
+
+    rooms = rfl([{"room_id": "office", "kind": "desk", "presence_sensor": "binary_sensor.desk", "lux_sensor": "sensor.desk_lux",
+                  "lights": [{"entity_id": "light.wled", "colour_companions": True, "companions": ["light.wled_seg"]}]}])
+    st = EngineState()
+    sensors = {"binary_sensor.desk": True, "sensor.desk_lux": 10.0}
+
+    def run(now, light, sun):
+        return step(rooms, Settings(), CurveSettings(), Inputs(now=now, sun_elevation=sun, sun_rising=now.hour < 12, home=True,
+                    focus=False, beamer=False, sunrise_full=None, lights={"light.wled": light}, sensors=sensors), st)
+
+    res = run(at(10), LightState(on=False, kelvin=None), 10)
+    cmd = res.commands[0]
+    assert cmd.look.on and cmd.look.brightness == 100 and cmd.look.kelvin == kelvin(at(10), 10, CurveSettings())
+    # later, warmer curve: only the colour changes, the brightness (presence's) stays
+    res = run(at(16, 30), LightState(on=True, brightness=40, kelvin=cmd.look.kelvin), -3)
+    assert res.commands and res.commands[0].look.brightness is None and res.commands[0].look.kelvin < cmd.look.kelvin

@@ -18,6 +18,7 @@ from homeassistant.core import CALLBACK_TYPE, Context, Event, HomeAssistant, Sta
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
+from homeassistant.util import color as color_util
 from homeassistant.util import dt as dt_util
 
 from .const import ECHO_WINDOW_S, REPEAT_S, SIGNAL_UPDATE
@@ -69,6 +70,33 @@ def light_state(st: State | None) -> LightState:
     )
 
 
+_WHITES = [(k, color_util.color_temperature_to_rgb(k)) for k in range(1500, 6551, 50)]
+
+
+def kelvin_of_rgb(rgb: tuple | list | None) -> int | None:
+    """The colour temperature an RGB colour shows, or None if it is not a white (a real colour someone picked)."""
+    if not rgb or max(rgb) == 0:
+        return None
+    m = max(rgb)
+    r, g, b = (c * 255 / m for c in rgb[:3])
+
+    def dist(w: tuple) -> float:
+        wm = max(w)
+        return sum((x - y * 255 / wm) ** 2 for x, y in zip((r, g, b), w, strict=True)) ** 0.5
+
+    k, d = min(((k, dist(w)) for k, w in _WHITES), key=lambda x: x[1])
+    return k if d <= 25 else None
+
+
+def with_companion_colour(ls: LightState, companions: list[State | None]) -> LightState:
+    """A light whose colour lives on its companions (WLED main + segments): colour read from the first lit segment."""
+    if not ls.available:
+        return ls
+    rgb = next((c.attributes.get("rgb_color") for c in companions if c is not None and c.state == "on"), None)
+    return LightState(available=True, on=ls.on, brightness=ls.brightness, kelvin=kelvin_of_rgb(rgb), dimmable=ls.dimmable,
+                      color_temp=True, min_kelvin=2000, max_kelvin=6500)
+
+
 class Controller:
     def __init__(self, hass: HomeAssistant, options: dict[str, Any]) -> None:
         self.hass = hass
@@ -108,6 +136,8 @@ class Controller:
         self.curve = _settings_from(CurveSettings, options.get("curve", {}))
         self.room_of = {lc.entity_id: r.room_id for r in self.rooms for lc in r.lights}
         self.self_managed = {lc.entity_id for r in self.rooms for lc in r.lights if lc.self_managed}
+        self.colour_on = {lc.entity_id: lc.companions for r in self.rooms for lc in r.lights
+                          if lc.colour_companions and lc.companions}
         for r in self.rooms:
             self.live.setdefault(r.room_id, False)
             self.decisions.setdefault(r.room_id, deque(maxlen=25))
@@ -380,7 +410,7 @@ class Controller:
             focus=self._value(i.get("focus")) == "on",
             beamer=self._value(i.get("beamer")) == "on",
             sunrise_full=sunrise,
-            lights={e: light_state(self.hass.states.get(e)) for e in self.room_of},
+            lights={e: self._light_state(e) for e in self.room_of},
             sensors=sensors,
             foreign_changes=foreign,
             scene_changes=scenes,
@@ -475,6 +505,11 @@ class Controller:
             snap[e] = self._value(e)
         return snap
 
+    def _light_state(self, eid: str) -> LightState:
+        ls = light_state(self.hass.states.get(eid))
+        comp = self.colour_on.get(eid)
+        return with_companion_colour(ls, [self.hass.states.get(e) for e in comp]) if comp else ls
+
     def _send(self, c: Command) -> None:
         ctx = Context()
         self._own_contexts.append(ctx.id)
@@ -489,17 +524,24 @@ class Controller:
                 data["transition"] = c.look.transition
             self.hass.async_create_task(self.hass.services.async_call("light", "turn_off", data, context=ctx))
             return
+        colour_on_companions = c.entity_id in self.colour_on
         data = {ATTR_ENTITY_ID: c.entity_id}
         if c.look.brightness is not None:
             data["brightness_pct"] = c.look.brightness
-        if c.look.kelvin is not None:
+        if c.look.kelvin is not None and not colour_on_companions:
             data["color_temp_kelvin"] = c.look.kelvin
         if c.look.transition:
             data["transition"] = c.look.transition
-        self.hass.async_create_task(self.hass.services.async_call("light", "turn_on", data, context=ctx))
+        colour_only = colour_on_companions and c.look.brightness is None and self.hass.states.is_state(c.entity_id, "on")
+        if not colour_only:  # a colour-only change goes to the segments alone
+            self.hass.async_create_task(self.hass.services.async_call("light", "turn_on", data, context=ctx))
         if c.companions:
-            self.hass.async_create_task(self.hass.services.async_call(
-                "light", "turn_on", {ATTR_ENTITY_ID: list(c.companions)}, context=ctx))
+            cdata: dict[str, Any] = {ATTR_ENTITY_ID: list(c.companions)}
+            if colour_on_companions and c.look.kelvin is not None:
+                cdata["color_temp_kelvin"] = c.look.kelvin  # HA turns it into RGB for the segments
+                if c.look.transition:
+                    cdata["transition"] = c.look.transition
+            self.hass.async_create_task(self.hass.services.async_call("light", "turn_on", cdata, context=ctx))
 
 
 def _describe(c: Command) -> str:
