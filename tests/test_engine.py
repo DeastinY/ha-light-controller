@@ -611,3 +611,22 @@ def test_lights_follow_the_curve_down_in_the_afternoon():
         el -= 0.08  # the setting sun, in 100 K curve steps
     assert sim.lights["light.lamp"].on
     assert sim.lights["light.lamp"].kelvin <= kelvin(at(17, 30), el) + 150
+
+
+def test_coming_back_to_the_desk_hours_after_the_fade_respects_the_night_block():
+    sim = Sim()
+    sim.sensors["sensor.desk_lux"] = 10.0
+    sim.sensors["binary_sensor.desk"] = True
+    for m in range(0, 5):
+        sim.tick(at(22, m), sun=-50)
+    assert sim.lights["light.bar"].on
+    sim.sensors["binary_sensor.desk"] = False
+    t = at(22, 5)
+    while t < at(22, 20):
+        sim.tick(t, sun=-50)
+        t += timedelta(seconds=15)
+    assert not sim.lights["light.bar"].on and not sim.st.rooms["office"].stored  # faded out and forgotten
+    sim.sensors["binary_sensor.desk"] = True
+    for s_ in range(0, 120, 15):
+        sim.tick(at(1, 10, day=3) + timedelta(seconds=s_), sun=-50)
+    assert not sim.lights["light.bar"].on and not sim.lights["light.plug"].on  # 01:10: blocked

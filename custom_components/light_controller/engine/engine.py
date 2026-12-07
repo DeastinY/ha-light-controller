@@ -522,15 +522,18 @@ def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
     if gone < s.desk_empty_s:
         ctx.fast = ctx.fast or any(st.on for st in states.values())
         return {lc.entity_id: Target("adjust", None, "desk just left") for lc in room.lights}
+    total = s.desk_empty_s + s.desk_fade_s
+    if gone >= total:
+        # the fade is over: forget it, so coming back later is an ordinary arrival (night/beamer blocks, lux check)
+        # and the dull detection, which pauses during a fade, runs again
+        rs.stored = {}
+        return {lc.entity_id: Target("off", None, "desk empty") for lc in room.lights}
     if not rs.stored:
         rs.stored = {lc.entity_id: (states[lc.entity_id].brightness or 100) if (states[lc.entity_id].brightness or 0) >= 5 else 100
                      for lc in dimmables if states[lc.entity_id].on}
-    total = s.desk_empty_s + s.desk_fade_s
     for lc in room.lights:
         e = lc.entity_id
-        if gone >= total:
-            out[e] = Target("off", None, "desk empty")
-        elif states[e].dimmable:
+        if states[e].dimmable:
             if e in rs.stored:
                 p = gone / (total + 30)
                 out[e] = Target("set", Look(True, max(1, round(rs.stored[e] * (1 - p) ** 2)), None, FAST_TICK), "desk fade")
