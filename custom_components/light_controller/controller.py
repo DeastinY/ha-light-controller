@@ -238,9 +238,10 @@ class Controller:
             rs = self.state.rooms.setdefault(rid, RoomState())
             rs.auto_on = set(d.get("auto_on") or [])
             rs.held_on = set(d.get("held_on") or [])
-            for key in ("manual_since", "scene_since"):
+            for key in ("manual_since", "scene_since", "occupied_since", "empty_since"):
                 t = dt_util.parse_datetime(d.get(key) or "")
                 setattr(rs, key, dt_util.as_local(t) if t else None)
+            rs.occupied = bool(d.get("occupied"))
         self._rooms_saved = self._rooms_snapshot()
 
     async def _load_adopt_hint(self) -> None:
@@ -265,7 +266,9 @@ class Controller:
             return t.isoformat() if t else None
 
         return {"rooms": {rid: {"auto_on": sorted(rs.auto_on), "held_on": sorted(rs.held_on),
-                                "manual_since": iso(rs.manual_since), "scene_since": iso(rs.scene_since)}
+                                "manual_since": iso(rs.manual_since), "scene_since": iso(rs.scene_since),
+                                "occupied": rs.occupied, "occupied_since": iso(rs.occupied_since),
+                                "empty_since": iso(rs.empty_since)}
                           for rid, rs in self.state.rooms.items()}}
 
     def _save_rooms(self) -> None:
@@ -300,9 +303,13 @@ class Controller:
                 if ps is None or ps.state not in ("on", "off"):
                     continue
                 rs = self.state.rooms.setdefault(r.room_id, RoomState())
-                rs.occupied = ps.state == "on"
+                occupied = ps.state == "on"
+                kept = rs.occupied_since if occupied else rs.empty_since
+                if rs.occupied == occupied and kept is not None:
+                    continue  # saved before the restart and still true: keep when you really sat down / left
+                rs.occupied = occupied
                 since = dt_util.as_local(ps.last_changed)
-                rs.occupied_since, rs.empty_since = (since, None) if rs.occupied else (None, since)
+                rs.occupied_since, rs.empty_since = (since, None) if occupied else (None, since)
 
     async def async_stop(self) -> None:
         await self._rooms_store.async_save(self._rooms_snapshot())

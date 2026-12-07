@@ -290,3 +290,28 @@ async def test_wled_colour_goes_to_the_segments(hass: HomeAssistant, freezer) ->
     assert main and "color_temp_kelvin" not in main[-1]
     assert seg and "color_temp_kelvin" in seg[-1]
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_desk_sitting_since_survives_a_restart(hass: HomeAssistant, freezer, hass_storage) -> None:
+    from datetime import datetime
+
+    freezer.move_to("2026-12-02 11:00:00+01:00")
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    cfg = {**CONFIG, "rooms": [*CONFIG["rooms"], {"room_id": "office", "name": "Office", "kind": "desk",
+                                                    "presence_sensor": "binary_sensor.desk", "lights": [{"entity_id": "light.bar"}]}]}
+    hass.states.async_set("binary_sensor.desk", "on")
+    hass.states.async_set("light.bar", "off", {"supported_color_modes": ["brightness"]})
+    entry = MockConfigEntry(domain=DOMAIN, data={"config": json.dumps(cfg)}, unique_id=DOMAIN)
+    await _setup(hass, entry)
+    since = entry.runtime_data.state.rooms["office"].occupied_since
+    assert since is not None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    freezer.move_to("2026-12-02 11:20:00+01:00")
+    hass.states.async_remove("binary_sensor.desk")  # a restart: the state comes back with a new last_changed
+    hass.states.async_set("binary_sensor.desk", "on")
+    assert hass.states.get("binary_sensor.desk").last_changed > since
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.state.rooms["office"].occupied_since == since
+    assert isinstance(since, datetime)
+    await hass.config_entries.async_unload(entry.entry_id)
