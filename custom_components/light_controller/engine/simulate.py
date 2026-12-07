@@ -76,7 +76,7 @@ def simulate(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, d: d
         if t.date() not in daylight:
             daylight[t.date()] = daylight_hours(datetime(t.year, t.month, t.day, tzinfo=tz), latitude, longitude)
         el, rising = elevation(t, latitude, longitude)
-        focus = (not today and m >= sc.bed - 60) or (today and (m < sc.up or m >= sc.bed))
+        focus = (not today and m >= sc.bed) or (today and (m < sc.up or m >= sc.bed))
         at_desk = today and any(a <= m < b for a, b in sc.desk)
         walking = today and any(a <= m < a + 2 for a in sc.walks)
         sensors: dict = {e: walking for e in passage} | {e: at_desk for e in desk} | {e: 20.0 for e in lux}

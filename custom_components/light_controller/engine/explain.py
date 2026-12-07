@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from .engine import _at, _early, _t, _wake_times
+from .engine import _at, _early, _t, _wake_times, predicted_wake
 from .model import EngineState, Inputs, Look, Mode, RoomConfig, RoomKind, Settings
 
 MODE_INFO: dict[str, tuple[str, str]] = {
@@ -65,7 +65,10 @@ def mode_ladder(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Eng
         else:
             row(Mode.AWAY, mode is Mode.AWAY, f"{person} has been out for {_mins(gone)}.")
     # wake
-    wt, early = _wake_times(inp, s), _early(inp, s)
+    wt, early = _wake_times(inp, s, st), _early(inp, s)
+    pw = predicted_wake(inp, s, st)
+    src = (f" (fell asleep {_hm(st.sleep_start)} + {s.wake_after_sleep_h:g} h)" if pw is not None and wt is not None and wt[2] == pw
+           else " (from the sunrise helper: no sleep onset last night)" if s.wake_after_sleep_h is not None else "")
     if early is not None:
         plan = (f"the sunrise is full at {_hm(early.full)}, the bedroom is dark again by {_hm(early.bed_off)}, and everything "
                 f"fades out by {_hm(early.leave)}")
@@ -82,9 +85,9 @@ def mode_ladder(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Eng
         win, start, full = wt
         end = _at(now, s.wake_end)
         if win <= now < end and (now < full or inp.focus):
-            row(Mode.WAKE, mode is Mode.WAKE, f"Wake-up runs: the sunrise starts {_hm(start)} and is full at {_hm(full)}.")
+            row(Mode.WAKE, mode is Mode.WAKE, f"Wake-up runs: the sunrise starts {_hm(start)} and is full at {_hm(full)}{src}.")
         elif now < win:
-            row(Mode.WAKE, False, f"Wake-up starts at {_hm(win)} (sunrise full at {_hm(full)}).")
+            row(Mode.WAKE, False, f"Wake-up starts at {_hm(win)} (sunrise full at {_hm(full)}{src}).")
         else:
             row(Mode.WAKE, False, f"Wake-up is over for today (sunrise was full at {_hm(full)}).")
     # sleep

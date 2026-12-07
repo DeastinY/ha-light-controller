@@ -41,6 +41,18 @@ The panel uses the websocket commands `light_controller/overview`, `light_contro
 `light_controller/suggestion`, `light_controller/history_days`, `light_controller/history` and `light_controller/simulate`
 (admin only).
 
+## Wake-up from the time you fell asleep
+
+With `wake_after_sleep_h` (in `settings`, e.g. `8`) the sunrise is full that many hours after you fell asleep, instead
+of at the sunrise helper's time. Falling asleep = the moment the flat went quiet with the Focus on (see
+`sleep_quiet_min`). Only onsets between 18:00 and 06:00 count; a Focus shorter than two hours (a nap, a mistake) is
+forgotten, while getting up in the night keeps the first onset. The result is kept within `wake_earliest` (05:00) and
+`wake_latest` (11:00); without an onset last night the sunrise helper is used. The onset survives a restart. The mode
+sensor shows `fell_asleep` and `predicted_wake`. An early morning (`early_full`) takes precedence, so remove it to use this.
+
+A dedicated sleep signal works best as `inputs.focus`: an `input_boolean` that an iOS Shortcuts automation switches on
+and off with the Sleep Focus (the Companion app's Focus sensor is on for every Focus).
+
 ## Light history
 
 The recorder keeps about ten days and, for many lights, only on/off. The controller keeps its own history: once a

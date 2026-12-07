@@ -79,10 +79,33 @@ class Context:
 # --------------------------------------------------------------------------- mode
 
 
-def _wake_times(inp: Inputs, s: Settings) -> tuple[datetime, datetime, datetime] | None:
-    if inp.sunrise_full is None or _early(inp, s) is not None:
+SLEEP_NIGHT_FROM, SLEEP_NIGHT_UNTIL = time(18, 0), time(6, 0)  # a sleep onset outside this is a nap, not the night
+SLEEP_STALE = timedelta(hours=16)
+SLEEP_REAL = timedelta(hours=2)
+
+
+def predicted_wake(inp: Inputs, s: Settings, st: EngineState | None) -> datetime | None:
+    """Full sunrise = fell asleep + wake_after_sleep_h, clamped to wake_earliest..wake_latest on the wake-up day."""
+    if s.wake_after_sleep_h is None or st is None or st.sleep_start is None:
         return None
-    full = _at(inp.now, inp.sunrise_full)
+    if inp.now - st.sleep_start > SLEEP_STALE:
+        return None
+    w = st.sleep_start + timedelta(hours=s.wake_after_sleep_h)
+    lo, hi = _at(w, s.wake_earliest), _at(w, s.wake_latest)
+    w = min(max(w, lo), hi)
+    return w.replace(second=0, microsecond=0)
+
+
+def _wake_times(inp: Inputs, s: Settings, st: EngineState | None = None) -> tuple[datetime, datetime, datetime] | None:
+    if _early(inp, s) is not None:
+        return None
+    pw = predicted_wake(inp, s, st)
+    if pw is not None and pw.date() == inp.now.date():
+        full = pw
+    elif inp.sunrise_full is None:
+        return None
+    else:
+        full = _at(inp.now, inp.sunrise_full)
     start = full - timedelta(minutes=s.sunrise_duration_min)
     return start - timedelta(minutes=s.wake_lead_min), start, full
 
@@ -136,10 +159,17 @@ def dark_season(inp: Inputs, s: Settings) -> bool:
 def _asleep(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineState) -> bool:
     """The Focus counts as sleep: it is on and (with sleep_quiet_min) the flat has been quiet long enough."""
     if not inp.focus:
+        if st.asleep and st.sleep_start is not None:
+            if inp.now - st.sleep_start >= SLEEP_REAL:
+                st.sleep_kept = True  # a real night: getting up briefly does not move the onset
+            elif not st.sleep_kept:
+                st.sleep_start = None  # a short Focus (a nap, a mistake) is not the night
         st.quiet_since, st.asleep = None, False
         return False
-    if s.sleep_quiet_min is None or st.asleep:
-        st.asleep = True
+    if st.asleep:
+        return True
+    if s.sleep_quiet_min is None:
+        _fell_asleep(st, inp.now, inp.now)
         return True
     busy = inp.beamer or any(
         inp.sensors.get(e) is True
@@ -150,8 +180,18 @@ def _asleep(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineS
     else:
         st.quiet_since = st.quiet_since or inp.now
         if inp.now - st.quiet_since >= timedelta(minutes=s.sleep_quiet_min):
-            st.asleep = True
+            _fell_asleep(st, st.quiet_since, inp.now)
     return st.asleep
+
+
+def _fell_asleep(st: EngineState, onset: datetime, now: datetime) -> None:
+    st.asleep = True
+    t = onset.time()
+    if not (t >= SLEEP_NIGHT_FROM or t < SLEEP_NIGHT_UNTIL):
+        return
+    if st.sleep_start is not None and st.sleep_kept and now - st.sleep_start <= SLEEP_STALE:
+        return  # back to sleep after getting up in the night
+    st.sleep_start, st.sleep_kept = onset, False
 
 
 def _desk_day(s: Settings, inp: Inputs) -> bool:
@@ -167,7 +207,7 @@ def flat_mode(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Engin
         someone = st.someone_home_until is not None and now < st.someone_home_until
         if now - st.away_since >= timedelta(minutes=s.away_delay_min) and not someone:
             return Mode.AWAY
-    wt, early = _wake_times(inp, s), _early(inp, s)
+    wt, early = _wake_times(inp, s, st), _early(inp, s)
     wake_from = early.start if early is not None else wt[0] if wt is not None else None
     if early is not None:
         # until the early riser has left; after that only while the Focus says the sleeper is still in bed
@@ -328,7 +368,7 @@ def _sunrise(s: Settings, now: datetime, start: datetime, full: datetime) -> Tar
 def _bedroom(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
     s, inp, now, st = ctx.s, ctx.inp, ctx.inp.now, ctx.st
     out: dict[str, Target] = {}
-    wt = _wake_times(inp, s)
+    wt = _wake_times(inp, s, st)
     today = now.date().isoformat()
     for i, lc in enumerate(room.lights):
         if ctx.mode in (Mode.AWAY, Mode.SLEEP):

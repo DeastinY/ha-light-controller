@@ -79,6 +79,11 @@ class Settings:
     sleep_quiet_min: float | None = None
     wake_lead_min: int = 30  # wake mode starts this long before the ramp
     wake_end: time = time(12, 0)
+    # predicted wake-up (optional): the sunrise is full this many hours after falling asleep (the start of the quiet
+    # Focus, see sleep_quiet_min), not at the sunrise helper's time. Without a sleep onset last night: the helper.
+    wake_after_sleep_h: float | None = None
+    wake_earliest: time = time(5, 0)  # a predicted wake-up is never earlier than this ...
+    wake_latest: time = time(11, 0)  # ... nor later than this
     sunrise_duration_min: int = 60
     sunrise_start_kelvin: int = 2000
     sunrise_end_kelvin: int = 5000
@@ -205,6 +210,8 @@ class EngineState:
     someone_home_until: datetime | None = None  # the person is away, but someone else is clearly home
     quiet_since: datetime | None = None  # Focus on and the flat quiet since (sleep_quiet_min)
     asleep: bool = False  # the Focus counts as sleep (until it ends)
+    sleep_start: datetime | None = None  # fell asleep tonight (start of the quiet Focus)
+    sleep_kept: bool = False  # sleep_start belongs to a real night (asleep for 2 h or more), a short wake does not reset it
     curve_kelvin: int | None = None  # the curve's colour temperature at the previous tick
     wake_date: str | None = None  # date the wake ramp ran (once per day)
     wake_motion_date: str | None = None  # date the first-motion flat lights came on

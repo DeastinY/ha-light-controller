@@ -17,12 +17,13 @@ from homeassistant.const import ATTR_ENTITY_ID, EVENT_CALL_SERVICE
 from homeassistant.core import CALLBACK_TYPE, Context, Event, HomeAssistant, State, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import ECHO_WINDOW_S, REPEAT_S, SIGNAL_UPDATE
 from .engine.config import rooms_from_list, sensor_entities
 from .engine.curve import CurveSettings
-from .engine.engine import step
+from .engine.engine import predicted_wake, step
 from .engine.explain import mode_ladder
 from .engine.model import Command, EngineState, Inputs, LightState, Result, RoomConfig, Settings
 from .engine.sun import daylight_hours
@@ -81,6 +82,9 @@ class Controller:
         self._own_until: dict[str, datetime] = {}
         self._own_on: dict[str, bool] = {}  # what our last command wanted: on or off
         self._sent: dict[str, tuple[tuple, datetime]] = {}  # last command per light, to drop identical repeats
+        self._sleep_store: Store = Store(hass, 1, "light_controller.sleep")  # tonight's sleep onset survives a restart
+        self._sleep_saved: tuple | None = None
+        self._last_inputs: Inputs | None = None
         self._scene_contexts: dict[str, datetime] = {}
         self._scene_names: dict[str, str] = {}
         self._foreign: set[str] = set()
@@ -144,6 +148,7 @@ class Controller:
         self._unsubs.append(self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._on_call_service))
         await self.journal.async_start()
         await self.history.async_start()
+        await self._load_sleep()
         self._seed()
         await self._seed_away_from_history()
         self._tick()
@@ -169,6 +174,28 @@ class Controller:
                 left = st.last_changed
         if left is not None:
             self.state.away_since = min(self.state.away_since, dt_util.as_local(left))
+
+    async def _load_sleep(self) -> None:
+        data = await self._sleep_store.async_load() or {}
+        start = dt_util.parse_datetime(data.get("sleep_start") or "")
+        self.state.sleep_start = dt_util.as_local(start) if start else None
+        self.state.sleep_kept = bool(data.get("kept"))
+        if data.get("asleep") and self.state.sleep_start is not None:
+            focus = self.hass.states.get(self.inputs.get("focus") or "")
+            self.state.asleep = focus is not None and focus.state == "on"
+        self._sleep_saved = (self.state.sleep_start, self.state.sleep_kept, self.state.asleep)
+
+    def _save_sleep(self) -> None:
+        now = (self.state.sleep_start, self.state.sleep_kept, self.state.asleep)
+        if now == self._sleep_saved:
+            return
+        self._sleep_saved = now
+        self._sleep_store.async_delay_save(lambda: {
+            "sleep_start": now[0].isoformat() if now[0] else None, "kept": now[1], "asleep": now[2]}, 5)
+
+    @property
+    def predicted_wake(self) -> datetime | None:
+        return predicted_wake(self._last_inputs, self.settings, self.state) if self._last_inputs else None
 
     def _seed(self) -> None:
         """After a restart, take 'away since' and 'desk empty since' from the entities instead of starting at zero."""
@@ -334,6 +361,7 @@ class Controller:
             _LOGGER.exception("light controller step failed")
             self._timer = async_call_later(self.hass, 60, self._timer_cb)
             return
+        self._save_sleep()
         prev = self.last
         self.last = res
         try:

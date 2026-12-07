@@ -659,3 +659,66 @@ def test_no_brightness_below_the_floor():
     sim2.tick(at(7, 29), focus=True, sun=-15)
     res2 = sim2.tick(at(7, 30) + timedelta(seconds=20), focus=True, sun=-15)
     assert any(c.look.brightness == 1 for c in res2.commands if c.entity_id == "light.bed")  # the floor is what lifts it
+
+
+def _night(sim, fall_h, fall_m, until: datetime, step=5):
+    """Focus from 30 min before falling asleep, hall motion until fall_h:fall_m, then a quiet flat until `until`."""
+    quiet_from = at(fall_h, fall_m) if fall_h >= 12 else at(fall_h, fall_m, day=3)
+    t = quiet_from - timedelta(minutes=30)
+    res = None
+    while t < until:
+        sim.sensors["binary_sensor.motion"] = t < quiet_from
+        res = sim.tick(t, focus=True, sun=-20)
+        t += timedelta(minutes=step)
+    return res
+
+
+def _wake_settings(**kw):
+    from dataclasses import replace
+    return replace(Settings(), wake_after_sleep_h=8.0, sleep_quiet_min=10, wake_lead_min=0, **kw)
+
+
+def test_wake_up_8_hours_after_falling_asleep():
+    from engine.engine import predicted_wake
+    sim = Sim()
+    sim.s = _wake_settings()
+    _night(sim, 23, 10, at(6, 10, day=3))
+    assert sim.st.sleep_start == at(23, 10)
+    assert predicted_wake(sim.last_inputs, sim.s, sim.st) == at(7, 10, day=3)
+    assert sim.res.mode is Mode.SLEEP and not sim.lights["light.bed"].on  # the helper would start at 07:30
+    res = sim.tick(at(6, 20, day=3), focus=True, sun=-12)
+    assert res.mode is Mode.WAKE and sim.lights["light.bed"].on  # ramp 06:10–07:10
+
+
+def test_short_focus_in_the_evening_does_not_set_the_wake_up():
+    from engine.engine import predicted_wake
+    sim = Sim()
+    sim.s = _wake_settings()
+    t = at(20, 0)
+    while t < at(20, 40):  # a quiet 40-min Focus (counts as asleep) that then ends
+        sim.tick(t, focus=True)
+        t += timedelta(minutes=5)
+    assert sim.st.asleep
+    sim.tick(at(20, 45), focus=False)
+    assert sim.st.sleep_start is None
+    _night(sim, 0, 30, at(4, 0, day=3))
+    assert predicted_wake(sim.last_inputs, sim.s, sim.st) == at(8, 30, day=3)
+
+
+def test_getting_up_in_the_night_keeps_the_onset_and_no_onset_uses_the_helper():
+    from engine.engine import _wake_times, predicted_wake
+    sim = Sim()
+    sim.s = _wake_settings()
+    _night(sim, 22, 30, at(3, 0, day=3))
+    sim.tick(at(3, 5, day=3), focus=False)  # bathroom
+    _night(sim, 3, 40, at(4, 30, day=3))
+    assert sim.st.sleep_start == at(22, 30)
+    plain = Sim()
+    plain.s = sim.s
+    plain.tick(at(6, 0, day=3), focus=True)
+    assert predicted_wake(plain.last_inputs, plain.s, plain.st) is None
+    assert _wake_times(plain.last_inputs, plain.s, plain.st)[2] == at(8, 30, day=3)  # the sunrise helper
+    late = Sim()
+    late.s = _wake_settings(wake_latest=time(10, 0))
+    _night(late, 3, 0, at(4, 0, day=3))  # 03:00 + 8 h = 11:00, clamped
+    assert predicted_wake(late.last_inputs, late.s, late.st) == at(10, 0, day=3)
