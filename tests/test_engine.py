@@ -47,12 +47,12 @@ class Sim:
         self.daylight = 12.0  # hours of daylight today: bright season unless a test says otherwise
 
     def tick(self, now: datetime, *, home=True, focus=False, beamer=False, sun=-20.0, foreign=(), scenes=None, sunrise=time(8, 30),
-             others=False, coffee=False):
+             others=False, coffee=False, routine=False):
         self.rooms = ROOMS
         self.last_inputs = Inputs(
             now=now, sun_elevation=sun, sun_rising=now.hour < 12, home=home, focus=focus, beamer=beamer, sunrise_full=sunrise,
             lights=dict(self.lights), sensors=dict(self.sensors), foreign_changes=frozenset(foreign), scene_changes=scenes or {},
-            others_home=others, daylight_h=self.daylight, coffee=coffee)
+            others_home=others, daylight_h=self.daylight, coffee=coffee, routine=routine)
         res = self.res = step(ROOMS, self.s, CurveSettings(), self.last_inputs, self.st)
         for c in res.commands:
             old = self.lights[c.entity_id]
@@ -943,3 +943,105 @@ def test_quick_return_goes_straight_back_to_the_level():
         assert any(c.entity_id == "light.bar" and c.look.transition == 3 for c in res.commands)
     finally:
         ROOMS = old
+
+
+# ----------------------------------------------------------------------------- sleep routine
+
+def _rrun(sim, start, end, step_s=60, watch="light.lamp", **kw):
+    """Tick every step_s; returns (time, brightness of `watch` after that tick, 0 = off)."""
+    t, out = start, []
+    while t < end:
+        sim.tick(t, **kw)
+        ls = sim.lights[watch]
+        out.append((t, (ls.brightness or 0) if ls.on else 0))
+        t += timedelta(seconds=step_s)
+    return out
+
+
+def test_routine_morning_fades_in_non_linearly_then_all_on_then_hands_over():
+    sim = Sim()
+    assert sim.tick(at(6, 50, day=3), focus=True, routine=True).mode is Mode.SLEEP
+    assert sim.tick(at(7, 0, day=3), focus=True, routine=True).mode is Mode.WAKE  # whatever the Focus says
+    _rrun(sim, at(7, 0, day=3), at(7, 15, day=3), focus=True, routine=True)
+    b = sim.lights["light.bed"].brightness
+    assert sim.lights["light.bed"].on and b < 20  # halfway through the fade, only ~13 %: a slow start
+    _rrun(sim, at(7, 15, day=3), at(7, 31, day=3), focus=True, routine=True)
+    for e in ("light.bed", "light.lamp", "light.tree", "light.hall"):
+        assert sim.lights[e].on and sim.lights[e].brightness == 100, e
+    assert not sim.lights["light.twinkly"].on  # off_at window: it stays out
+    assert not sim.lights["light.bar"].on  # desk lights follow presence
+    assert sim.tick(at(7, 59, day=3), focus=False, routine=True).mode is Mode.WAKE
+    # bright season: the day wants none of them (someone sits at the desk, so no desk_away), so they fade out over 15 min
+    sim.sensors["binary_sensor.desk"] = True
+    _rrun(sim, at(8, 0, day=3), at(8, 8, day=3), routine=True, sun=5)
+    assert 20 < sim.lights["light.lamp"].brightness < 80
+    _rrun(sim, at(8, 8, day=3), at(8, 17, day=3), routine=True, sun=5)
+    assert not any(sim.lights[e].on for e in ("light.bed", "light.lamp", "light.tree", "light.hall"))
+
+
+def test_routine_handover_keeps_what_the_dark_season_wants():
+    sim = Sim()
+    sim.daylight = 8.0
+    _rrun(sim, at(7, 0, day=3), at(7, 40, day=3), focus=True, routine=True)
+    _rrun(sim, at(8, 0, day=3), at(8, 20, day=3), routine=True, sun=2)
+    assert sim.lights["light.lamp"].on and sim.lights["light.tree"].on  # dull lights
+    assert not sim.lights["light.bed"].on
+
+
+def test_routine_off_keeps_the_old_morning():
+    sim = Sim()
+    assert sim.tick(at(7, 0, day=3), focus=True).mode is Mode.WAKE  # 30 min lead before the 07:30 - 08:30 ramp
+    sim.tick(at(7, 45, day=3), focus=True)
+    assert sim.lights["light.bed"].brightness < 30 and not sim.lights["light.lamp"].on
+
+
+def test_routine_bedtime_fades_everything_out_by_23():
+    sim = Sim(light_lamp=LightState(on=True, brightness=80, kelvin=2700, min_kelvin=1500),
+              light_bar=LightState(on=True, brightness=100, color_temp=False))
+    levels = _rrun(sim, at(22, 0), at(23, 1), routine=True)
+    bs = [b for _, b in levels]
+    assert bs == sorted(bs, reverse=True)  # only ever down
+    half = dict(levels)[at(22, 30)]
+    assert 10 < half < 35  # non-linear: below half of 80 at half time
+    assert not sim.lights["light.lamp"].on and not sim.lights["light.bar"].on
+    assert sim.lights["light.lamp"].kelvin <= 2100 or not sim.lights["light.lamp"].on
+    # the hall still works as a nightlight
+    sim.sensors["binary_sensor.motion"] = True
+    sim.tick(at(23, 30), routine=True)
+    assert sim.lights["light.hall"].on and sim.lights["light.hall"].brightness == 5
+
+
+def test_routine_bedtime_asks_and_a_short_hand_off_resumes_the_fade():
+    sim = Sim()
+    _rrun(sim, at(22, 0), at(23, 5), routine=True)
+    res = sim.human(at(23, 10), "light.lamp", True, routine=True)
+    assert res.ask == ["living"]
+    rs = sim.st.rooms["living"]
+    rs.manual_since, rs.manual_hold_min = at(23, 11), 10  # the answer "10 min" from the phone
+    _rrun(sim, at(23, 11), at(23, 21), routine=True)
+    assert sim.lights["light.lamp"].on and sim.lights["light.lamp"].brightness == 50  # left alone
+    _rrun(sim, at(23, 21), at(23, 30), routine=True)
+    assert 0 < sim.lights["light.lamp"].brightness < 50  # slowly dimming again
+    _rrun(sim, at(23, 30), at(23, 38), routine=True)
+    assert not sim.lights["light.lamp"].on
+
+
+def test_routine_bedtime_without_an_answer_is_the_usual_hand_off():
+    sim = Sim()
+    _rrun(sim, at(22, 0), at(23, 5), routine=True)
+    sim.human(at(23, 10), "light.lamp", True, routine=True)
+    _rrun(sim, at(23, 11), at(23, 50), step_s=300, routine=True)
+    assert sim.lights["light.lamp"].on and sim.lights["light.lamp"].brightness == 50
+    assert sim.human(at(23, 55), "light.lamp", False, routine=True).ask == []  # switching off: nothing to ask
+
+
+def test_routine_scene_during_the_fade_restarts_it_from_the_scene():
+    sim = Sim(light_lamp=LightState(on=True, brightness=80, kelvin=2700))
+    _rrun(sim, at(22, 0), at(22, 50), routine=True)
+    sim.lights["light.lamp"] = LightState(on=True, brightness=90, kelvin=4000)
+    res = sim.tick(at(22, 50), foreign=["light.lamp"], scenes={"light.lamp": "scene.bright"}, routine=True)
+    assert res.ask == []
+    _rrun(sim, at(22, 51), at(23, 1), routine=True)
+    assert sim.lights["light.lamp"].on  # fades over at least 15 min from the scene
+    _rrun(sim, at(23, 1), at(23, 7), routine=True)
+    assert not sim.lights["light.lamp"].on

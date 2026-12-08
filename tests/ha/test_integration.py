@@ -315,3 +315,31 @@ async def test_desk_sitting_since_survives_a_restart(hass: HomeAssistant, freeze
     assert entry.runtime_data.state.rooms["office"].occupied_since == since
     assert isinstance(since, datetime)
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_sleep_routine_asks_on_the_phone_and_the_answer_sets_the_hand_off(hass: HomeAssistant, freezer) -> None:
+    from homeassistant.core import Context
+
+    freezer.move_to("2026-12-02 23:10:00+01:00")
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    sent = async_mock_service(hass, "notify", "mobile_app_me")
+    cfg = {**CONFIG, "inputs": {**CONFIG["inputs"], "notify": "notify.mobile_app_me"}}
+    entry = MockConfigEntry(domain=DOMAIN, data={"config": json.dumps(cfg)}, unique_id=DOMAIN)
+    await _setup(hass, entry)
+    for sw in ("switch.light_controller_sleep_routine", "switch.light_controller_living_room_live"):
+        await hass.services.async_call("switch", "turn_on", {"entity_id": sw}, blocking=True)
+    await hass.async_block_till_done()
+    hass.states.async_set("light.lamp", "on", {**LIGHT, "brightness": 128, "color_temp_kelvin": 2700},
+                          context=Context(user_id="someone"))
+    await hass.async_block_till_done()
+    freezer.tick(2)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert len(sent) == 1
+    actions = [a["action"] for a in sent[0].data["data"]["actions"]]
+    assert actions == ["LC_HOLD|10|living", "LC_HOLD|60|living", "LC_HOLD|0|living"]
+
+    c = entry.runtime_data
+    hass.bus.async_fire("mobile_app_notification_action", {"action": "LC_HOLD|10|living"})
+    await hass.async_block_till_done()
+    assert c.state.rooms["living"].manual_hold_min == 10

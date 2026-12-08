@@ -52,7 +52,7 @@ def default_scenario(d: date, s: Settings) -> Scenario:
 
 def simulate(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, d: date, tz: ZoneInfo, latitude: float,
              longitude: float, caps: dict[str, LightState] | None = None, scenario: Scenario | None = None,
-             sunrise: dict[str, time] | None = None) -> dict:
+             sunrise: dict[str, time] | None = None, routine: bool = False) -> dict:
     """Run d (plus two hours of the evening before, so the night is right) and return a day record."""
     sc = scenario or default_scenario(d, s)
     caps = caps or {}
@@ -84,7 +84,8 @@ def simulate(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, d: d
         sr = (sunrise or {}).get(DAY_NAMES[t.weekday()])
         inp = Inputs(now=t, sun_elevation=el, sun_rising=rising, home=True, focus=focus,
                      beamer=today and any(a <= m < b for a, b in sc.beamer), sunrise_full=sr, lights=dict(lights),
-                     sensors=sensors, others_home=sc.others_home, daylight_h=daylight[t.date()])
+                     sensors=sensors, others_home=sc.others_home, daylight_h=daylight[t.date()],
+                     routine=routine)
         res = step(rooms, s, cs, inp, st)
         for c in res.commands:
             o = lights[c.entity_id]

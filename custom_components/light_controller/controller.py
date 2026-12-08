@@ -48,6 +48,8 @@ def _settings_from(cls, d: dict[str, Any]):
             v = time(h, m)
         elif isinstance(default, frozenset):
             v = frozenset(v)
+        elif isinstance(default, tuple):
+            v = tuple(v)
         kw[f.name] = v
     return cls(**kw)
 
@@ -102,6 +104,9 @@ class Controller:
         self.hass = hass
         self.state = EngineState()
         self.live: dict[str, bool] = {}
+        self.routine = False  # the sleep routine (switch.light_controller_sleep_routine)
+        self._brighter: set[str] = set()  # lights a person switched on or made brighter since the last tick
+        self._asked: dict[str, datetime] = {}  # room -> when we last asked about it on the phone
         self.decisions: dict[str, deque[str]] = {}
         self.last: Result | None = None
         self.ladder: list[dict] = []
@@ -183,6 +188,7 @@ class Controller:
     async def async_start(self) -> None:
         self._unsubs.append(async_track_state_change_event(self.hass, self.watched, self._on_state))
         self._unsubs.append(self.hass.bus.async_listen(EVENT_CALL_SERVICE, self._on_call_service))
+        self._unsubs.append(self.hass.bus.async_listen("mobile_app_notification_action", self._on_notification_action))
         await self.journal.async_start()
         await self.history.async_start()
         await self._load_sleep()
@@ -242,6 +248,8 @@ class Controller:
                 t = dt_util.parse_datetime(d.get(key) or "")
                 setattr(rs, key, dt_util.as_local(t) if t else None)
             rs.occupied = bool(d.get("occupied"))
+            rs.manual_hold_min = d.get("manual_hold_min")
+        self.state.routine_lit = set(data.get("routine_lit") or [])
         self._rooms_saved = self._rooms_snapshot()
 
     async def _load_adopt_hint(self) -> None:
@@ -268,8 +276,9 @@ class Controller:
         return {"rooms": {rid: {"auto_on": sorted(rs.auto_on), "held_on": sorted(rs.held_on),
                                 "manual_since": iso(rs.manual_since), "scene_since": iso(rs.scene_since),
                                 "occupied": rs.occupied, "occupied_since": iso(rs.occupied_since),
-                                "empty_since": iso(rs.empty_since)}
-                          for rid, rs in self.state.rooms.items()}}
+                                "empty_since": iso(rs.empty_since), "manual_hold_min": rs.manual_hold_min}
+                          for rid, rs in self.state.rooms.items()},
+                "routine_lit": sorted(self.state.routine_lit)}
 
     def _save_rooms(self) -> None:
         snap = self._rooms_snapshot()
@@ -326,6 +335,61 @@ class Controller:
         self.live[room_id] = live
         self._schedule_soon()
 
+    def set_routine(self, on: bool) -> None:
+        self.routine = on
+        self._schedule_soon()
+
+    # ------------------------------------------------------------------ the phone question (sleep routine)
+
+    def _ask(self, rooms: list[str]) -> None:
+        """A person took over rooms during the bedtime routine: ask how long to leave them (inputs.notify)."""
+        target = self.inputs.get("notify")
+        if not target or not rooms:
+            return
+        now = dt_util.utcnow()
+        rooms = [r for r in rooms if now - self._asked.get(r, now - timedelta(hours=1)) > timedelta(minutes=2)]
+        if not rooms:
+            return
+        for r in rooms:
+            self._asked[r] = now
+        names = {r.room_id: r.name for r in self.rooms}
+        what = ", ".join(names.get(r, r) for r in rooms)
+        key = ",".join(rooms)
+        holds = [int(m) for m in self.settings.routine_ask_holds_min]
+        usual = self.settings.manual_max_h
+        actions = [{"action": f"LC_HOLD|{m}|{key}", "title": f"Keep {m} min" if m < 60 else f"Keep {m // 60} h"}
+                   for m in holds]
+        actions.append({"action": f"LC_HOLD|0|{key}", "title": f"As usual ({usual:g} h)"})
+        domain, _, service = target.partition(".")
+        data = {"title": "Bedtime", "message": f"{what}: changed by hand during the bedtime fade. How long should it stay?",
+                "data": {"actions": actions, "tag": f"light_controller_{key}", "group": "light_controller",
+                         "push": {"interruption-level": "time-sensitive"}}}
+        self.hass.async_create_task(self.hass.services.async_call(domain or "notify", service, data))
+        for r in rooms:
+            self.decisions[r].appendleft(f"{dt_util.now():%H:%M:%S} asked on the phone how long to leave it")
+
+    @callback
+    def _on_notification_action(self, event: Event) -> None:
+        action = str(event.data.get("action") or "")
+        if not action.startswith("LC_HOLD|"):
+            return
+        try:
+            _, minutes, key = action.split("|", 2)
+            hold = int(minutes) or None
+        except ValueError:
+            return
+        now = dt_util.now()
+        for rid in key.split(","):
+            rs = self.state.rooms.get(rid)
+            if rs is None or rs.manual_since is None:
+                continue  # the hand-off is over already (a mode change, e.g. sleep)
+            rs.manual_since, rs.manual_hold_min = now, hold
+            self.decisions[rid].appendleft(
+                f"{now:%H:%M:%S} phone: leave it {f'{hold} min' if hold else f'{self.settings.manual_max_h:g} h (as usual)'}"
+                + (", then the bedtime fade picks it up again" if hold else ""))
+            _LOGGER.info("sleep routine: %s left alone for %s min (phone)", rid, hold or self.settings.manual_max_h * 60)
+        self._schedule_soon()
+
     # ------------------------------------------------------------------ events
 
     @callback
@@ -363,6 +427,8 @@ class Controller:
             # an echo of our own command (groups and slow fades lose the context). A change by a signed-in user, or
             # one that flips the light against what we just asked for, is a person: fades must not swallow it.
             return
+        if n.on and (not o.on or (o.brightness is not None and n.brightness is not None and n.brightness > o.brightness + 3)):
+            self._brighter.add(eid)
         changed = (o.on != n.on
                    or (n.on and o.brightness is not None and n.brightness is not None and abs(o.brightness - n.brightness) > 3)
                    or (n.on and o.kelvin and n.kelvin and abs(o.kelvin - n.kelvin) > 150))
@@ -448,6 +514,7 @@ class Controller:
             others_home=any(self._value(e) == "home" for e in self.others),
             coffee=self._value(i.get("coffee")) == "on",
             daylight_h=self.daylight_h,
+            routine=self.routine,
         )
 
     @callback
@@ -484,6 +551,10 @@ class Controller:
             self.journal.override(rec)
             self.history.override(rec, rec.get("user") or "")
         self._pending.clear()
+        if res.ask:
+            brighter = {self.room_of[e] for e in self._brighter if e in self.room_of}
+            self._ask([r for r in res.ask if r in brighter and self.live.get(r, False)])
+        self._brighter.clear()
         now = dt_util.utcnow()
         for c in res.commands:
             room = self.room_of[c.entity_id]

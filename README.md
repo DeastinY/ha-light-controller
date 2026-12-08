@@ -53,6 +53,30 @@ sensor shows `fell_asleep` and `predicted_wake`. An early morning (`early_full`)
 A dedicated sleep signal works best as `inputs.focus`: an `input_boolean` that an iOS Shortcuts automation switches on
 and off with the Sleep Focus (the Companion app's Focus sensor is on for every Focus).
 
+## Sleep routine
+
+A fixed sleep schedule, switched on and off with **Sleep routine** (`switch.light_controller_sleep_routine`). While it is
+on, every day:
+
+1. **Wake-up:** the bedroom fades in over `routine_wake_fade_min` (30) minutes up to `routine_wake` (`"07:30"`). The
+   fade is non-linear (brightness = progress ^ `routine_wake_exponent`, 3): it stays dark for a long time and rises
+   quickly at the end, like a sunrise; the colour goes from 2000 K to 5000 K. It runs whatever the Focus says.
+2. **All on:** from `routine_wake` until `routine_day_from` (`"08:00"`) every light in the `ambient`, `bedroom` and
+   `passage` rooms is on at full brightness (desk lights keep following presence; `off_at` and `self_managed` lights
+   are left out).
+3. **Handover:** from `routine_day_from` the normal day takes over. Lights it wants on stay on; the others fade out
+   over `routine_handover_min` (15) minutes. The morning coffee still switches the bedroom off.
+4. **Bedtime:** from `routine_bed_fade_from` (`"22:00"`) every light that is on fades out (brightness = start ×
+   (1 − progress) ^ `routine_bed_exponent`, 2, and warmer to the night colour), off by `routine_bedtime` (`"23:00"`).
+   After that nothing is switched on until the morning, except the motion light (nightlight) in `passage` rooms. A
+   light that joins late (a scene, a room handed back) fades from where it is over at least `routine_resume_fade_min`
+   (15) minutes.
+
+**Changing a light by hand during bedtime** hands the room off as usual, and, with `inputs.notify` set (for example
+`"notify.mobile_app_my_phone"`), the phone asks how long to leave it: *Keep 10 min*, *Keep 1 h*
+(`routine_ask_holds_min`) or *As usual* (`manual_max_h`, 3 h). After 10 min or 1 h the room rejoins and fades out
+slowly again; unanswered means *as usual*. Switching a light off asks nothing.
+
 ## Morning coffee
 
 With `inputs.coffee` (anything that is `on` while a coffee is made, e.g. the espresso machine's "shot running"), the
@@ -118,6 +142,7 @@ Paste one JSON document. Entities are examples.
     "others": ["person.partner"],
     "coffee": "binary_sensor.espresso_shot_running",
     "focus": "binary_sensor.phone_focus",
+    "notify": "notify.mobile_app_my_phone",
     "beamer": "media_player.projector",
     "sun": "sun.sun",
     "sunrise_helpers": {"mon": "input_datetime.sunrise_mon", "tue": "input_datetime.sunrise_tue",

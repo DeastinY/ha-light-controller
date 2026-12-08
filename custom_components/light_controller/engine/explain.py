@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from .engine import _at, _early, _t, _wake_times, predicted_wake
+from .engine import _at, _early, _t, _wake_times, predicted_wake, routine_morning
 from .model import EngineState, Inputs, Look, Mode, RoomConfig, Settings
 
 MODE_INFO: dict[str, tuple[str, str]] = {
@@ -69,7 +69,17 @@ def mode_ladder(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Eng
     pw = predicted_wake(inp, s, st)
     src = (f" (fell asleep {_hm(st.sleep_start)} + {s.wake_after_sleep_h:g} h)" if pw is not None and wt is not None and wt[2] == pw
            else " (from the sunrise helper: no sleep onset last night)" if s.wake_after_sleep_h is not None else "")
-    if early is not None:
+    rm = routine_morning(inp, s)
+    if rm is not None:
+        plan = (f"sleep routine: the bedroom fades in from {_hm(rm.start)}, every light is on at {_hm(rm.full)}, "
+                f"the day takes over at {_hm(rm.day)}")
+        if rm.start <= now < rm.day:
+            row(Mode.WAKE, mode is Mode.WAKE, f"Wake-up runs ({plan}).")
+        elif now < rm.start:
+            row(Mode.WAKE, False, f"Wake-up starts at {_hm(rm.start)} ({plan}).")
+        else:
+            row(Mode.WAKE, False, f"Wake-up is over for today ({plan}).")
+    elif early is not None:
         plan = (f"the sunrise is full at {_hm(early.full)}, the bedroom is dark again by {_hm(early.bed_off)}, and everything "
                 f"fades out by {_hm(early.leave)}")
         if early.start <= now < _at(now, s.wake_end) and (now < early.leave or inp.focus):

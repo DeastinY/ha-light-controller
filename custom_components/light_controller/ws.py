@@ -486,7 +486,7 @@ async def ws_simulate(hass: HomeAssistant, connection: websocket_api.ActiveConne
             pass
     tz = ZoneInfo(hass.config.time_zone)
     rec = await hass.async_add_executor_job(simulate, c.rooms, c.settings, c.curve, d, tz, hass.config.latitude,
-                                            hass.config.longitude, caps, None, sunrise)
+                                            hass.config.longitude, caps, None, sunrise, c.routine)
     rec["names"] = {e: _name(hass, e) for e in c.room_of}
     rec["mode_info"] = {k: v[0] for k, v in MODE_INFO.items()}
     connection.send_result(msg["id"], rec)

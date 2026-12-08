@@ -136,6 +136,20 @@ class Settings:
     brightness_tolerance: int = 3
     min_brightness: int = 3  # never send a brightness below this (some bulbs switch themselves off at 1 %)
     kelvin_tolerance: int = 150
+    # sleep routine (switched on and off by the "Sleep routine" switch, Inputs.routine). Morning: the bedroom fades in
+    # (non-linear) over routine_wake_fade_min up to routine_wake, then every light is on until routine_day_from, then
+    # the lights the normal day does not want fade out over routine_handover_min. Evening: from routine_bed_fade_from
+    # every light fades out (non-linear), off by routine_bedtime; nothing is switched on until the morning.
+    routine_wake: time = time(7, 30)
+    routine_wake_fade_min: float = 30.0
+    routine_wake_exponent: float = 3.0  # brightness = progress ** this: a slow, dark start, like a sunrise
+    routine_day_from: time = time(8, 0)
+    routine_handover_min: float = 15.0
+    routine_bed_fade_from: time = time(22, 0)
+    routine_bedtime: time = time(23, 0)
+    routine_bed_exponent: float = 2.0  # brightness = start * (1 - progress) ** this: drops faster at first
+    routine_resume_fade_min: float = 15.0  # a light that joins the fade late (after a hand-off) fades over at least this
+    routine_ask_holds_min: tuple[int, ...] = (10, 60)  # answers offered on the phone, next to "as usual" (manual_max_h)
 
 
 @dataclass(frozen=True)
@@ -168,6 +182,7 @@ class Inputs:
     others_home: bool = False  # one of the other people (inputs.others) is home
     coffee: bool = False  # a coffee is being made (inputs.coffee, e.g. the espresso machine's "shot running")
     daylight_h: float | None = None  # today's day length at the home's location (None: unknown, never dark season)
+    routine: bool = False  # the sleep routine is switched on
 
 
 @dataclass(frozen=True)
@@ -189,6 +204,7 @@ class Command:
 @dataclass
 class RoomState:
     manual_since: datetime | None = None
+    manual_hold_min: float | None = None  # a shorter hand-off chosen on the phone (None: manual_max_h); then the room rejoins
     scene_since: datetime | None = None  # a scene set the look: dim/warm only until the next mode change
     scene_base: dict[str, Look] = field(default_factory=dict)
     auto_on: set[str] = field(default_factory=set)  # lights the controller switched on
@@ -228,6 +244,9 @@ class EngineState:
     adopt_until: datetime | None = None
     adopt_hint: dict[str, bool] = field(default_factory=dict)  # from the journal: did we (or a scene) switch it on last?
     rooms: dict[str, RoomState] = field(default_factory=dict)
+    routine_lit: set[str] = field(default_factory=set)  # lights the morning routine switched on (faded out at the handover)
+    routine_skip: dict[str, str] = field(default_factory=dict)  # light -> date: out of today's morning routine (coffee)
+    bed_fade: dict[str, tuple] = field(default_factory=dict)  # light -> (b0, k0, t0, end, last_b) of the bedtime fade
 
 
 @dataclass
@@ -239,3 +258,4 @@ class Result:
     targets: dict[str, tuple[Look | None, str]]  # light -> (wanted look or None = not managed now, why)
     next_tick_s: float
     flags: dict[str, bool] = field(default_factory=dict)  # modifiers in force this tick (settled, desk_away)
+    ask: list[str] = field(default_factory=list)  # rooms a person took over during the bedtime routine: ask on the phone
