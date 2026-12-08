@@ -262,7 +262,11 @@ def flat_mode(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Engin
         win, _start, full = wt
         if win <= now < _at(now, s.wake_end) and (now < full or inp.focus):
             return Mode.WAKE
-    if _asleep(rooms, s, inp, st) and (t >= s.sleep_from or (wake_from is not None and now < wake_from)):
+    # With the sleep routine on, a Sleep Focus during the bedtime fade lets the fade run to its end: sleep (all
+    # off at once) only from bedtime on. The phone's Sleep Focus starting at the fade's start would cut it short.
+    bt = _bed_times(inp, s)
+    fading = bt is not None and bt[0] <= now < bt[1]
+    if _asleep(rooms, s, inp, st) and (t >= s.sleep_from or (wake_from is not None and now < wake_from)) and not fading:
         return Mode.SLEEP
     if inp.beamer:
         return Mode.BEAMER

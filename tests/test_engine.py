@@ -1011,6 +1011,15 @@ def test_routine_bedtime_fades_everything_out_by_23():
     assert sim.lights["light.hall"].on and sim.lights["light.hall"].brightness == 5
 
 
+def test_routine_sleep_focus_at_wind_down_lets_the_fade_run():
+    # the iPhone's Sleep Focus starts with Wind Down (here 22:00); with the routine on it must not switch all off
+    sim = Sim(light_lamp=LightState(on=True, brightness=80, kelvin=2700, min_kelvin=1500))
+    levels = _rrun(sim, at(22, 0), at(22, 31), routine=True, focus=True)
+    assert sim.tick(at(22, 31), routine=True, focus=True).mode is not Mode.SLEEP
+    assert sim.lights["light.lamp"].on and 10 < dict(levels)[at(22, 30)] < 35
+    assert sim.tick(at(23, 1), routine=True, focus=True).mode is Mode.SLEEP
+
+
 def test_routine_bedtime_asks_and_a_short_hand_off_resumes_the_fade():
     sim = Sim()
     _rrun(sim, at(22, 0), at(23, 5), routine=True)
