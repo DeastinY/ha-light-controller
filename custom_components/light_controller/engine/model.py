@@ -19,8 +19,8 @@ class Mode(StrEnum):
 
 
 class RoomKind(StrEnum):
-    AMBIENT = "ambient"  # living room, kitchen, attic: on with dull/evening/desk-away/wake
-    BEDROOM = "bedroom"  # sunrise ramp
+    AMBIENT = "ambient"  # living room, kitchen, attic: on with dull/evening/desk-away
+    BEDROOM = "bedroom"  # on in the morning only
     PASSAGE = "passage"  # motion light (entrance)
     DESK = "desk"  # desk presence with fade out / ramp up
 
@@ -28,7 +28,6 @@ class RoomKind(StrEnum):
 class Trigger(StrEnum):
     """Situations in which an ambient light is switched on (per light, configurable)."""
 
-    WAKE = "wake"  # first motion of the morning
     DULL = "dull"
     EVENING = "evening"
     DESK_AWAY = "desk_away"
@@ -79,28 +78,14 @@ class Settings:
     # optional: the Focus only counts as sleep once the flat has been quiet this long (no passage motion, nobody at
     # the desk, projector off). The phone only says "a Focus is on", so this tells sleep from other Focus modes.
     sleep_quiet_min: float | None = None
-    wake_lead_min: int = 30  # wake mode starts this long before the ramp
-    wake_end: time = time(12, 0)
-    # predicted wake-up (optional): the sunrise is full this many hours after falling asleep (the start of the quiet
-    # Focus, see sleep_quiet_min), not at the sunrise helper's time. Without a sleep onset last night: the helper.
-    wake_after_sleep_h: float | None = None
-    wake_earliest: time = time(5, 0)  # a predicted wake-up is never earlier than this ...
-    wake_latest: time = time(11, 0)  # ... nor later than this
-    sunrise_duration_min: int = 60
-    sunrise_start_kelvin: int = 2000
-    sunrise_end_kelvin: int = 5000
-    wake_flat_brightness: int = 70
-    wake_flat_fade_s: int = 180
-    # early morning (optional): someone gets up before the main sleeper. On these days the sunrise ramp ends at
-    # early_full instead of the sunrise helper's time; then the bedroom fades out again, the wake lights fade out
-    # before early_leave, and everything stays off until the Focus ends.
-    early_full: time | None = None  # the sunrise ramp is at full brightness (it starts sunrise_duration_min earlier)
-    early_days: frozenset[str] = frozenset({"mon", "tue", "wed", "thu", "fri"})
-    early_fade_in_min: float = 10.0  # the wake lights fade in over the last minutes of the ramp
-    early_bedroom_hold_min: float = 10.0  # the bedroom stays at full brightness this long ...
-    early_bedroom_off_min: float = 5.0  # ... and then fades out over this long
-    early_leave: time = time(7, 0)  # the early riser is gone: wake lights are off by then
-    early_fade_out_min: float = 10.0
+    wake_end: time = time(12, 0)  # a morning that is still waiting for the coffee ends here
+    # the morning: when the Sleep Focus ends after a night's sleep (from morning_from on), every light except the desk
+    # comes on at morning_brightness. When the coffee machine wakes up (inputs.coffee) they fade to 100 % over
+    # morning_fade_min, stay like that for morning_hold_min, and then the day takes over.
+    morning_from: time = time(4, 0)
+    morning_brightness: int = 1
+    morning_fade_min: float = 5.0
+    morning_hold_min: float = 30.0
     desk_away_from: time = time(8, 0)
     desk_away_until: time = time(18, 0)
     desk_away_delay_min: float = 5.0  # desk empty this long before the flat goes bright
@@ -136,15 +121,8 @@ class Settings:
     brightness_tolerance: int = 3
     min_brightness: int = 3  # never send a brightness below this (some bulbs switch themselves off at 1 %)
     kelvin_tolerance: int = 150
-    # sleep routine (switched on and off by the "Sleep routine" switch, Inputs.routine). Morning: the bedroom fades in
-    # (non-linear) over routine_wake_fade_min up to routine_wake, then every light is on until routine_day_from, then
-    # the lights the normal day does not want fade out over routine_handover_min. Evening: from routine_bed_fade_from
+    # sleep routine (switched on and off by the "Sleep routine" switch, Inputs.routine): from routine_bed_fade_from
     # every light fades out (non-linear), off by routine_bedtime; nothing is switched on until the morning.
-    routine_wake: time = time(7, 30)
-    routine_wake_fade_min: float = 30.0
-    routine_wake_exponent: float = 3.0  # brightness = progress ** this: a slow, dark start, like a sunrise
-    routine_day_from: time = time(8, 0)
-    routine_handover_min: float = 15.0
     routine_bed_fade_from: time = time(22, 0)
     routine_bedtime: time = time(23, 0)
     routine_bed_exponent: float = 2.0  # brightness = start * (1 - progress) ** this: drops faster at first
@@ -174,13 +152,12 @@ class Inputs:
     home: bool
     focus: bool
     beamer: bool
-    sunrise_full: time | None  # today's time of full bedroom brightness
     lights: dict[str, LightState]
     sensors: dict[str, float | bool | None] = field(default_factory=dict)  # motion/lux/presence by entity
     foreign_changes: frozenset[str] = frozenset()  # lights changed by someone else since last tick
     scene_changes: dict[str, str] = field(default_factory=dict)  # light -> scene that changed it
     others_home: bool = False  # one of the other people (inputs.others) is home
-    coffee: bool = False  # a coffee is being made (inputs.coffee, e.g. the espresso machine's "shot running")
+    coffee: frozenset[str] = frozenset()  # coffee entities that are on now (inputs.coffee: the machine is awake)
     daylight_h: float | None = None  # today's day length at the home's location (None: unknown, never dark season)
     routine: bool = False  # the sleep routine is switched on
 
@@ -237,15 +214,17 @@ class EngineState:
     sleep_start: datetime | None = None  # fell asleep tonight (start of the quiet Focus)
     sleep_kept: bool = False  # sleep_start belongs to a real night (asleep for 2 h or more), a short wake does not reset it
     curve_kelvin: int | None = None  # the curve's colour temperature at the previous tick
-    wake_date: str | None = None  # date the wake ramp ran (once per day)
-    wake_motion_date: str | None = None  # date the first-motion flat lights came on
+    morning_start: datetime | None = None  # the Sleep Focus ended: this morning's lights came on at morning_brightness
+    coffee_at: datetime | None = None  # the coffee machine woke up this morning: the fade to 100 % started
+    morning_over: str | None = None  # the morning ended on this date (the day took over)
+    coffee_prev: frozenset[str] | None = None  # coffee entities that were on at the previous tick (None: first tick)
+    coffee_rise: datetime | None = None  # a coffee entity last switched on (the machine woke up)
     adopt: bool = False  # first tick after a start: take lights that are on as the mode wants as ours
     adopt_pending: set[str] = field(default_factory=set)  # lights still unavailable at that tick (adopted when they appear)
     adopt_until: datetime | None = None
     adopt_hint: dict[str, bool] = field(default_factory=dict)  # from the journal: did we (or a scene) switch it on last?
     rooms: dict[str, RoomState] = field(default_factory=dict)
-    routine_lit: set[str] = field(default_factory=set)  # lights the morning routine switched on (faded out at the handover)
-    routine_skip: dict[str, str] = field(default_factory=dict)  # light -> date: out of today's morning routine (coffee)
+    morning_lit: set[str] = field(default_factory=set)  # lights the morning switched on (off when the day takes over)
     bed_fade: dict[str, tuple] = field(default_factory=dict)  # light -> (b0, k0, t0, end, last_b) of the bedtime fade
 
 

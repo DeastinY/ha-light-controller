@@ -59,7 +59,8 @@ class ModeSensor(_Base):
             "since": st.mode_since.isoformat() if st.mode_since else None,
             "daylight_h": round(self.c.daylight_h, 2) if self.c.daylight_h is not None else None,
             "fell_asleep": self.c.state.sleep_start.isoformat() if self.c.state.sleep_start else None,
-            "predicted_wake": self.c.predicted_wake.isoformat() if self.c.predicted_wake else None,
+            "morning_start": st.morning_start.isoformat() if st.morning_start else None,
+            "coffee_at": st.coffee_at.isoformat() if st.coffee_at else None,
             "someone_home_until": st.someone_home_until.isoformat() if st.someone_home_until else None,
             "live_rooms": [r for r, v in self.c.live.items() if v],
         }

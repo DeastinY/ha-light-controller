@@ -309,7 +309,7 @@ async def ws_learning(hass: HomeAssistant, connection: websocket_api.ActiveConne
         mode = MODE_INFO.get(s.mode, (s.mode, ""))[0]
         # only offer a button when accepting really changes the configuration
         actionable = bool(s.trigger) and kinds.get(s.light) in ("ambient", "passage") and apply(json.loads(json.dumps(c.config)), s)
-        other = {"bedroom": "the sunrise ramp", "desk": "the desk rules"}.get(kinds.get(s.light, ""), "another rule")
+        other = {"bedroom": "the morning", "desk": "the desk rules"}.get(kinds.get(s.light, ""), "another rule")
         if s.kind == "drop_trigger":
             title = f"{name} gets switched off by hand during {mode}"
             question = (f"Stop switching {name} on when {TRIGGER_TEXT.get(s.trigger, s.trigger)}?" if actionable
@@ -458,7 +458,6 @@ async def ws_history(hass: HomeAssistant, connection: websocket_api.ActiveConnec
 @websocket_api.async_response
 async def ws_simulate(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     from datetime import date as date_cls
-    from datetime import time as time_cls
     from zoneinfo import ZoneInfo
 
     from .controller import light_state
@@ -477,16 +476,9 @@ async def ws_simulate(hass: HomeAssistant, connection: websocket_api.ActiveConne
         return
     caps = {e: light_state(hass.states.get(e)) for e in c.room_of}
     caps = {e: ls for e, ls in caps.items() if ls.available}
-    sunrise = {}
-    for day_name, eid in (c.inputs.get("sunrise_helpers") or {}).items():
-        v = c._value(eid)
-        try:
-            sunrise[day_name] = time_cls.fromisoformat(v) if v else None
-        except ValueError:
-            pass
     tz = ZoneInfo(hass.config.time_zone)
     rec = await hass.async_add_executor_job(simulate, c.rooms, c.settings, c.curve, d, tz, hass.config.latitude,
-                                            hass.config.longitude, caps, None, sunrise, c.routine)
+                                            hass.config.longitude, caps, None, c.routine)
     rec["names"] = {e: _name(hass, e) for e in c.room_of}
     rec["mode_info"] = {k: v[0] for k, v in MODE_INFO.items()}
     connection.send_result(msg["id"], rec)

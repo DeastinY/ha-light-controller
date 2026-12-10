@@ -47,7 +47,7 @@ def project(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: 
         else:
             el, rising, dl = inp.sun_elevation, inp.sun_rising, inp.daylight_h
         step_inp = replace(inp, now=t, sun_elevation=el, sun_rising=rising, lights=dict(lights), sensors=sensors,
-                           foreign_changes=frozenset(), scene_changes={}, coffee=False, daylight_h=dl)
+                           foreign_changes=frozenset(), scene_changes={}, daylight_h=dl)
         res = step(rooms, s, cs, step_inp, st)
         ev: dict = {"time": t.isoformat(), "mode": None, "on": [], "off": [], "dim": [], "bright": []}
         if res.mode is not last_mode:

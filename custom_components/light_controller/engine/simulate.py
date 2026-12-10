@@ -8,7 +8,7 @@ a bright June according to the date, and the times below.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .curve import CurveSettings
@@ -22,6 +22,7 @@ class Scenario:
     """Times as minutes after midnight."""
 
     up: int = 8 * 60 + 30  # the Focus ends
+    coffee: int = 8 * 60 + 45  # the coffee machine wakes up (for 20 min)
     bed: int = 23 * 60 + 30  # the Focus starts again
     desk: tuple[tuple[int, int], ...] = ((9 * 60, 12 * 60 + 30), (13 * 60 + 15, 17 * 60 + 45))
     walks: tuple[int, ...] = (6 * 60 + 55, 12 * 60 + 35, 13 * 60 + 10, 18 * 60, 19 * 60 + 30, 23 * 60 + 40)
@@ -32,12 +33,12 @@ class Scenario:
         hm = lambda m: f"{m // 60:02d}:{m % 60:02d}"  # noqa: E731
         desk = ", ".join(f"{hm(a)}–{hm(b)}" for a, b in self.desk) or "never"
         return (f"You are home{'' if not self.others_home else ' with others'}; the Focus ends at {hm(self.up)} and starts at "
-                f"{hm(self.bed)}; at the desk {desk}; a few walks through the hall; "
+                f"{hm(self.bed)}; coffee at {hm(self.coffee)}; at the desk {desk}; a few walks through the hall; "
                 f"{'projector ' + ', '.join(f'{hm(a)}–{hm(b)}' for a, b in self.beamer) if self.beamer else 'no projector'}.")
 
 
 WEEKDAY = Scenario()
-WEEKEND = Scenario(up=9 * 60 + 30, desk=((11 * 60, 12 * 60),),
+WEEKEND = Scenario(up=9 * 60 + 30, coffee=9 * 60 + 50, desk=((11 * 60, 12 * 60),),
                    walks=(9 * 60 + 35, 12 * 60 + 5, 14 * 60, 18 * 60, 19 * 60 + 30, 23 * 60 + 40))
 
 
@@ -52,7 +53,7 @@ def default_scenario(d: date, s: Settings) -> Scenario:
 
 def simulate(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, d: date, tz: ZoneInfo, latitude: float,
              longitude: float, caps: dict[str, LightState] | None = None, scenario: Scenario | None = None,
-             sunrise: dict[str, time] | None = None, routine: bool = False) -> dict:
+             routine: bool = False) -> dict:
     """Run d (plus two hours of the evening before, so the night is right) and return a day record."""
     sc = scenario or default_scenario(d, s)
     caps = caps or {}
@@ -81,9 +82,9 @@ def simulate(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, d: d
         at_desk = today and any(a <= m < b for a, b in sc.desk)
         walking = today and any(a <= m < a + 2 for a in sc.walks)
         sensors: dict = {e: walking for e in passage} | {e: at_desk for e in desk} | {e: 20.0 for e in lux}
-        sr = (sunrise or {}).get(DAY_NAMES[t.weekday()])
+        coffee = frozenset({"coffee"}) if today and sc.coffee <= m < sc.coffee + 20 else frozenset()
         inp = Inputs(now=t, sun_elevation=el, sun_rising=rising, home=True, focus=focus,
-                     beamer=today and any(a <= m < b for a, b in sc.beamer), sunrise_full=sr, lights=dict(lights),
+                     beamer=today and any(a <= m < b for a, b in sc.beamer), lights=dict(lights), coffee=coffee,
                      sensors=sensors, others_home=sc.others_home, daylight_h=daylight[t.date()],
                      routine=routine)
         res = step(rooms, s, cs, inp, st)

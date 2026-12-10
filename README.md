@@ -12,9 +12,8 @@ current state get a command.
 - **Day curve:** warm at night, cool white by day, follows the sun down in the afternoon, and winds down
   to 2000 K and 25 % by bedtime.
 - **Room kinds:**
-  - `ambient` lights come on during the day in the dark season, at dusk, the first motion of the morning, or when you leave
-    your desk.
-  - `bedroom` runs a sunrise ramp, or an early-morning fade on the days someone gets up before you (see below).
+  - `ambient` lights come on during the day in the dark season, at dusk, or when you leave your desk.
+  - `bedroom` lights come on only in the morning (see below).
   - `passage` is a motion light that matches the brightness of the rest of the flat, with a nightlight
     and a block in the small hours.
   - `desk` follows desk presence, with a slow fade out and a ramp back up.
@@ -41,32 +40,34 @@ The panel uses the websocket commands `light_controller/overview`, `light_contro
 `light_controller/suggestion`, `light_controller/history_days`, `light_controller/history` and `light_controller/simulate`
 (admin only).
 
-## Wake-up from the time you fell asleep
+## The morning
 
-With `wake_after_sleep_h` (in `settings`, e.g. `8`) the sunrise is full that many hours after you fell asleep, instead
-of at the sunrise helper's time. Falling asleep = the moment the flat went quiet with the Focus on (see
-`sleep_quiet_min`). Only onsets between 18:00 and 06:00 count; a Focus shorter than two hours (a nap, a mistake) is
-forgotten, while getting up in the night keeps the first onset. The result is kept within `wake_earliest` (05:00) and
-`wake_latest` (11:00); without an onset last night the sunrise helper is used. The onset survives a restart. The mode
-sensor shows `fell_asleep` and `predicted_wake`. An early morning (`early_full`) takes precedence, so remove it to use this.
+When the Sleep Focus (`inputs.focus`) ends after a night's sleep, from `morning_from` (`"04:00"`) on, every light
+except the `desk` rooms comes on at `morning_brightness` (1 %, lifted to `min_brightness`), and stays there. When the
+coffee machine wakes up (`inputs.coffee`, see below) they fade up to 100 % over `morning_fade_min` (5) minutes, stay
+like that for `morning_hold_min` (30) minutes, and then the day takes over (`dull` or `day`, also before
+`dull_start`): lights it wants on stay on, the others the morning switched on go off. Without a coffee the morning
+ends at `wake_end` (`"12:00"`). There is one morning a day, and none without a night's sleep (an onset between 18:00
+and 06:00 and a Focus of two hours or more). `off_at` and `self_managed` lights are left out, and a scene pressed
+during the morning is kept.
+
+A light someone switches off during the morning stays off until the coffee; the coffee brings every light up. The
+mode sensor shows `fell_asleep`, `morning_start` and `coffee_at`; all three survive a restart.
+
+**`inputs.coffee`**: one entity or a list. It counts as on in any state except `off`, `sleep`, `standby`, `unavailable`
+and `unknown`, so a machine-state sensor works (for a Decent DE1: `..._machine_state`, `Sleep` → `Idle`). What
+counts is the moment it switches on during the morning, or up to 15 minutes before the Focus ended; a machine that
+has been awake for longer (someone else made coffee) waits until it is switched on again.
 
 A dedicated sleep signal works best as `inputs.focus`: an `input_boolean` that an iOS Shortcuts automation switches on
 and off with the Sleep Focus (the Companion app's Focus sensor is on for every Focus).
 
 ## Sleep routine
 
-A fixed sleep schedule, switched on and off with **Sleep routine** (`switch.light_controller_sleep_routine`). While it is
-on, every day:
+A fixed bedtime, switched on and off with **Sleep routine** (`switch.light_controller_sleep_routine`). While it is
+on, every evening:
 
-1. **Wake-up:** the bedroom fades in over `routine_wake_fade_min` (30) minutes up to `routine_wake` (`"07:30"`). The
-   fade is non-linear (brightness = progress ^ `routine_wake_exponent`, 3): it stays dark for a long time and rises
-   quickly at the end, like a sunrise; the colour goes from 2000 K to 5000 K. It runs whatever the Focus says.
-2. **All on:** from `routine_wake` until `routine_day_from` (`"08:00"`) every light in the `ambient`, `bedroom` and
-   `passage` rooms is on at full brightness (desk lights keep following presence; `off_at` and `self_managed` lights
-   are left out).
-3. **Handover:** from `routine_day_from` the normal day takes over. Lights it wants on stay on; the others fade out
-   over `routine_handover_min` (15) minutes. The morning coffee still switches the bedroom off.
-4. **Bedtime:** from `routine_bed_fade_from` (`"22:00"`) every light that is on fades out (brightness = start ×
+**Bedtime:** from `routine_bed_fade_from` (`"22:00"`) every light that is on fades out (brightness = start ×
    (1 − progress) ^ `routine_bed_exponent`, 2, and warmer to the night colour), off by `routine_bedtime` (`"23:00"`).
    After that nothing is switched on until the morning, except the motion light (nightlight) in `passage` rooms. A
    light that joins late (a scene, a room handed back) fades from where it is over at least `routine_resume_fade_min`
@@ -76,12 +77,6 @@ on, every day:
 `"notify.mobile_app_my_phone"`), the phone asks how long to leave it: *Keep 10 min*, *Keep 1 h*
 (`routine_ask_holds_min`) or *As usual* (`manual_max_h`, 3 h). After 10 min or 1 h the room rejoins and fades out
 slowly again; unanswered means *as usual*. Switching a light off asks nothing.
-
-## Morning coffee
-
-With `inputs.coffee` (anything that is `on` while a coffee is made, e.g. the espresso machine's "shot running"), the
-bedroom light goes off (30 s fade) when a coffee is made on a morning the sunrise ramp ran, before `wake_end`.
-Switching it on again by hand afterwards is respected until the next coffee.
 
 ## Light history
 
@@ -129,7 +124,7 @@ Paste one JSON document. Entities are examples.
      "motion_sensor": "binary_sensor.hall_motion", "lux_sensor": "sensor.hall_illuminance",
      "lights": [{"entity_id": "light.hall"}]},
     {"room_id": "living", "name": "Living room", "kind": "ambient", "lights": [
-      {"entity_id": "light.floor_lamp", "on_in": ["wake", "dull", "evening", "desk_away", "beamer_bedtime"]},
+      {"entity_id": "light.floor_lamp", "on_in": ["dull", "evening", "desk_away", "beamer_bedtime"]},
       {"entity_id": "light.tree", "on_in": ["dull", "evening"], "beamer_off": true},
       {"entity_id": "light.string_lights", "on_in": ["evening"], "follow_curve": false, "off_at": "23:30"}]},
     {"room_id": "office", "name": "Desk", "kind": "desk",
@@ -140,14 +135,11 @@ Paste one JSON document. Entities are examples.
   "inputs": {
     "person": "person.me",
     "others": ["person.partner"],
-    "coffee": "binary_sensor.espresso_shot_running",
+    "coffee": "sensor.espresso_machine_state",
     "focus": "binary_sensor.phone_focus",
     "notify": "notify.mobile_app_my_phone",
     "beamer": "media_player.projector",
-    "sun": "sun.sun",
-    "sunrise_helpers": {"mon": "input_datetime.sunrise_mon", "tue": "input_datetime.sunrise_tue",
-      "wed": "input_datetime.sunrise_wed", "thu": "input_datetime.sunrise_thu", "fri": "input_datetime.sunrise_fri",
-      "sat": "input_datetime.sunrise_sat", "sun": "input_datetime.sunrise_sun"}
+    "sun": "sun.sun"
   },
   "settings": {"away_delay_min": 15, "dark_season_daylight_h": 10},
   "curve": {"day_kelvin": 5000, "night_kelvin": 2000}
@@ -158,7 +150,7 @@ Paste one JSON document. Entities are examples.
 
 | key | meaning |
 |---|---|
-| `on_in` | situations in which the light is switched on (`wake`, `dull`, `evening`, `desk_away`, `beamer_bedtime`). In `passage` rooms it holds the light on without a motion timeout (e.g. the hall in the evening) |
+| `on_in` | situations in which the light is switched on (`dull`, `evening`, `desk_away`, `beamer_bedtime`). In `passage` rooms it holds the light on without a motion timeout (e.g. the hall in the evening) |
 | `follow_curve` | colour temperature follows the day curve (default `true`) |
 | `beamer_off` | switched off when the beamer starts |
 | `off_at` | switched off at this time every night |
@@ -177,30 +169,13 @@ Paste one JSON document. Entities are examples.
 | mode | when | what happens |
 |---|---|---|
 | `away` | the person has been away for `away_delay_min` (unless someone else used a light) | everything off |
-| `wake` | from 30 min before the sunrise ramp (or from the early-morning ramp) until the Focus ends (at the latest 12:00) | bedroom ramp; first motion → `wake` lights. On early mornings: the fades above |
+| `wake` | the morning: from the end of the Sleep Focus until the coffee fade and its hold are over (at the latest `wake_end`) | every light but the desk at 1 %, after the coffee up to 100 % (see *The morning*) |
 | `sleep` | Focus on (with `sleep_quiet_min`: and the flat quiet that long) | everything off; no motion or desk light after 21:00 |
 | `beamer` | the projector is `on` | `beamer_off` lights off, the rest only dimmed; never switches on (except `beamer_bedtime`), desk lights included |
 | `wind_down` | 22:00 until the next morning | only dims to the curve's cap and warms |
 | `evening` | afternoon sun below 5° | `evening` lights on |
 | `dull` | daytime (from `dull_start`) in the **dark season**: today has less than `dark_season_daylight_h` (10) hours of daylight at the home's location | `dull` lights on, all day (shown as *Dark season*) |
 | `day` | daytime in the bright season | lights the controller switched on go off again |
-
-### Early mornings
-
-For a household where someone gets up before the main sleeper. Set `early_full` (for example `"06:20"`) in
-`settings` and, on the days in `early_days` (default Monday to Friday), the morning runs like this:
-
-1. the bedroom sunrise ramp ends at `early_full` instead of the sunrise helper's time (it starts
-   `sunrise_duration_min` earlier); every `wake` light fades in over the last `early_fade_in_min` (10) minutes, up
-   to `wake_flat_brightness`;
-2. the bedroom stays bright for `early_bedroom_hold_min` (10) minutes, then fades out over `early_bedroom_off_min`
-   (5) minutes;
-3. the `wake` lights fade out over the `early_fade_out_min` (10) minutes before `early_leave` (`"07:00"`);
-4. after that everything stays off for as long as the Focus is on. When it ends, the day starts at once (`dull` or
-   `day`), also before `dull_start`.
-
-The motion light in a `passage` room works from the moment the `wake` lights fade in, also inside the small-hours block. Lights that were
-already on are left alone, and a light someone switches off stays off until the Focus ends.
 
 ### Telling sleep from other Focus modes
 

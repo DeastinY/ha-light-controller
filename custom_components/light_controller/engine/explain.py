@@ -9,13 +9,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from .engine import _at, _early, _t, _wake_times, predicted_wake, routine_morning
+from .engine import _t, morning_active
 from .model import EngineState, Inputs, Look, Mode, RoomConfig, Settings
 
 MODE_INFO: dict[str, tuple[str, str]] = {
     # mode: (title, what it does)
     "away": ("Away", "Nobody is home: every light is off."),
-    "wake": ("Wake-up", "The bedroom light rises like a sunrise; the first motion in the hall switches on the morning lights."),
+    "wake": ("Morning", "Sleep Focus ended: every light except the desk glows at 1 %; when the coffee machine wakes up they "
+                        "fade up to full over 5 min, then the day takes over."),
     "sleep": ("Sleep", "Asleep (Focus on and the flat quiet): everything is off, and motion or the desk switch nothing on."),
     "beamer": ("Projector", "The projector runs: some lights go off, the rest are only dimmed and never switched on."),
     "wind_down": ("Wind-down", "Late evening: lights get dimmer and warmer for bed. Nothing new is switched on."),
@@ -24,7 +25,6 @@ MODE_INFO: dict[str, tuple[str, str]] = {
     "day": ("Day", "Daytime in the brighter part of the year: lights the controller switched on go off; colours follow the curve."),
 }
 TRIGGER_TEXT = {
-    "wake": "it's the morning and someone walked through the hall",
     "dull": "it's daytime in the dark season",
     "evening": "it's evening",
     "desk_away": "you left the desk, so the rest of the flat gets bright",
@@ -64,45 +64,23 @@ def mode_ladder(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Eng
                                   f"(at {_hm(since + timedelta(minutes=s.away_delay_min))}).")
         else:
             row(Mode.AWAY, mode is Mode.AWAY, f"{person} has been out for {_mins(gone)}.")
-    # wake
-    wt, early = _wake_times(inp, s, st), _early(inp, s)
-    pw = predicted_wake(inp, s, st)
-    src = (f" (fell asleep {_hm(st.sleep_start)} + {s.wake_after_sleep_h:g} h)" if pw is not None and wt is not None and wt[2] == pw
-           else " (from the sunrise helper: no sleep onset last night)" if s.wake_after_sleep_h is not None else "")
-    rm = routine_morning(inp, s)
-    if rm is not None:
-        plan = (f"sleep routine: the bedroom fades in from {_hm(rm.start)}, every light is on at {_hm(rm.full)}, "
-                f"the day takes over at {_hm(rm.day)}")
-        if rm.start <= now < rm.day:
-            row(Mode.WAKE, mode is Mode.WAKE, f"Wake-up runs ({plan}).")
-        elif now < rm.start:
-            row(Mode.WAKE, False, f"Wake-up starts at {_hm(rm.start)} ({plan}).")
+    # morning
+    if morning_active(inp, st):
+        assert st.morning_start is not None
+        if st.coffee_at is None:
+            row(Mode.WAKE, mode is Mode.WAKE, f"Sleep Focus ended at {_hm(st.morning_start)}: the lights glow at "
+                                              f"{s.morning_brightness} % until the coffee machine wakes up.")
         else:
-            row(Mode.WAKE, False, f"Wake-up is over for today ({plan}).")
-    elif early is not None:
-        plan = (f"the sunrise is full at {_hm(early.full)}, the bedroom is dark again by {_hm(early.bed_off)}, and everything "
-                f"fades out by {_hm(early.leave)}")
-        if early.start <= now < _at(now, s.wake_end) and (now < early.leave or inp.focus):
-            tail = " Since then the lights wait for Sleep Focus to end." if now >= early.leave else ""
-            row(Mode.WAKE, mode is Mode.WAKE, f"Early morning: {plan}.{tail}")
-        elif now < early.start:
-            row(Mode.WAKE, False, f"The early morning starts at {_hm(early.start)} ({plan}).")
-        else:
-            row(Mode.WAKE, False, "The early morning is over: Sleep Focus is off.")
-    elif wt is None:
-        row(Mode.WAKE, False, "No wake-up time is set for today.")
+            row(Mode.WAKE, mode is Mode.WAKE, f"The coffee machine woke up at {_hm(st.coffee_at)}: the lights fade up over "
+                                              f"{s.morning_fade_min:g} min, then the day takes over "
+                                              f"at {_hm(st.coffee_at + timedelta(minutes=s.morning_fade_min + s.morning_hold_min))}.")
+    elif st.morning_over == now.date().isoformat():
+        row(Mode.WAKE, False, "The morning is over for today.")
     else:
-        win, start, full = wt
-        end = _at(now, s.wake_end)
-        if win <= now < end and (now < full or inp.focus):
-            row(Mode.WAKE, mode is Mode.WAKE, f"Wake-up runs: the sunrise starts {_hm(start)} and is full at {_hm(full)}{src}.")
-        elif now < win:
-            row(Mode.WAKE, False, f"Wake-up starts at {_hm(win)} (sunrise full at {_hm(full)}{src}).")
-        else:
-            row(Mode.WAKE, False, f"Wake-up is over for today (sunrise was full at {_hm(full)}).")
+        row(Mode.WAKE, False, "The morning starts when Sleep Focus ends after a night's sleep.")
     # sleep
-    wake_from = early.start if early is not None else wt[0] if wt is not None else None
-    in_window = t >= s.sleep_from or (wake_from is not None and now < wake_from)
+    night = st.sleep_start is not None and now - st.sleep_start < timedelta(hours=16)
+    in_window = t >= s.sleep_from or (night and t < s.wake_end)
     if inp.focus and in_window and st.asleep:
         row(Mode.SLEEP, mode is Mode.SLEEP, "Focus is on and the flat is quiet: asleep.")
     elif inp.focus and in_window:
@@ -115,7 +93,7 @@ def mode_ladder(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Eng
     # beamer
     row(Mode.BEAMER, inp.beamer and mode is Mode.BEAMER, "The projector is on." if inp.beamer else "The projector is off.")
     # wind-down
-    late = t >= s.wind_down_start or (t < s.dull_start and not (early is not None and now >= early.start))
+    late = t >= s.wind_down_start or (t < s.dull_start and not (st.morning_start is not None and st.morning_start.date() == now.date()))
     row(Mode.WIND_DOWN, late and mode is Mode.WIND_DOWN,
         f"It's between {s.wind_down_start:%H:%M} and {s.dull_start:%H:%M}." if late
         else f"Wind-down starts at {s.wind_down_start:%H:%M}.")
@@ -193,14 +171,16 @@ def target_text(why: str, look: Look | None = None, on: bool | None = None) -> s
             return f"Switched on {reason[9:]} after you sit down."
         return "Left on or off as it is; if it's on, colour and brightness follow the curve."
     if kind == "hold":
-        return "Sunrise done: left as it is for a moment." if reason == "sunrise done" else "Kept on: the motion light is still running."
+        return "Kept on: the motion light is still running."
     if kind == "set":
-        return {"sunrise ramp": "Sunrise: rising slowly to wake you.", "morning fade in": "Early morning: fading in.",
-                "morning fade out": "Early morning: fading out again.", "desk fade": "Fading out while the desk is empty.",
+        return {"morning: waiting for the coffee": "Morning: glowing dimly until the coffee machine wakes up.",
+                "morning: coffee, fading in": "Morning: the coffee machine is on, fading up.",
+                "morning: coffee, all lights up": "Morning: full brightness after the coffee.",
+                "desk fade": "Fading out while the desk is empty.",
                 "desk ramp": "Coming back up now that you're at the desk."}.get(reason, f"Set to{_look(look)}: {reason}.")
     if kind == "off":
         return {
-            "morning over": "Off again after the early morning, until Sleep Focus ends.",
+            "morning over: the day takes over": "Off: the morning is over and the day does not need it.",
             "desk hours over": "Off: the desk hours are over.",
             "settled at the desk": "Off: you have been at the desk for a while, so the rest of the flat fades out.",
             "away": "Off: nobody is home.", "sleep": "Off: Sleep Focus is on.", "beamer": "Off while the projector runs.",
@@ -212,8 +192,6 @@ def target_text(why: str, look: Look | None = None, on: bool | None = None) -> s
     if kind == "on":
         if reason == "evening light":
             return "On as an evening light: the desk hours are over and it's evening."
-        if reason == "morning":
-            return f"On{_look(look)}: someone is up early."
         if reason in TRIGGER_TEXT:
             return f"On{_look(look)} because {TRIGGER_TEXT[reason]}."
         return {"motion": f"On{_look(look)}: motion in the hall and it's dark.",

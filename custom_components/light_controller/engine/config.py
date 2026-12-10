@@ -7,6 +7,8 @@ from typing import Any
 
 from .model import LightConfig, RoomConfig, RoomKind, Trigger
 
+TRIGGERS = {t.value for t in Trigger}
+
 
 def _time(v: str | None) -> time | None:
     if not v:
@@ -18,7 +20,7 @@ def _time(v: str | None) -> time | None:
 def light_from_dict(d: dict[str, Any]) -> LightConfig:
     return LightConfig(
         entity_id=d["entity_id"],
-        on_in=frozenset(Trigger(t) for t in d.get("on_in", [])),
+        on_in=frozenset(Trigger(t) for t in d.get("on_in", []) if t in TRIGGERS),  # unknown (old "wake"): ignored
         follow_curve=d.get("follow_curve", True),
         beamer_off=d.get("beamer_off", False),
         off_at=_time(d.get("off_at")),

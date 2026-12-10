@@ -73,7 +73,6 @@ class Context:
     cap: int
     prev_kelvin: int
     desk_away: bool
-    early: Early | None = None
     settled: bool = False
     fast: bool = False
 
@@ -86,98 +85,78 @@ SLEEP_STALE = timedelta(hours=16)
 SLEEP_REAL = timedelta(hours=2)
 
 
-def predicted_wake(inp: Inputs, s: Settings, st: EngineState | None) -> datetime | None:
-    """Full sunrise = fell asleep + wake_after_sleep_h, clamped to wake_earliest..wake_latest on the wake-up day."""
-    if s.wake_after_sleep_h is None or st is None or st.sleep_start is None:
-        return None
-    if inp.now - st.sleep_start > SLEEP_STALE:
-        return None
-    w = st.sleep_start + timedelta(hours=s.wake_after_sleep_h)
-    lo, hi = _at(w, s.wake_earliest), _at(w, s.wake_latest)
-    w = min(max(w, lo), hi)
-    return w.replace(second=0, microsecond=0)
+COFFEE_EARLY = timedelta(minutes=15)  # the coffee machine woke this long before the Focus ended: it still counts
 
 
-@dataclass(frozen=True)
-class Routine:
-    """Today's sleep-routine morning."""
-
-    start: datetime  # the bedroom starts to fade in
-    full: datetime  # wake-up: every light on
-    day: datetime  # the normal day takes over
-    handover_end: datetime  # lights the day does not want are faded out by now
+def morning_active(inp: Inputs, st: EngineState) -> bool:
+    """The morning runs: the Sleep Focus ended today and the day has not taken over yet."""
+    today = inp.now.date().isoformat()
+    return (st.morning_start is not None and st.morning_start.date().isoformat() == today
+            and st.morning_over != today)
 
 
-def routine_morning(inp: Inputs, s: Settings) -> Routine | None:
+def _update_morning(s: Settings, inp: Inputs, st: EngineState) -> None:
+    """Start, coffee and end of the morning (called once per tick, after the sleep state is updated).
+
+    Start: the Focus is off after a night's sleep (st.sleep_start is only kept for a real night), between morning_from and
+    wake_end. Coffee: a coffee entity switches on (the machine wakes) while the morning waits for it. End: the fade and
+    the hold are over, nobody made coffee by wake_end, or the person left."""
+    now, today = inp.now, inp.now.date().isoformat()
+    prev = st.coffee_prev if st.coffee_prev is not None else inp.coffee
+    if inp.coffee - prev:
+        st.coffee_rise = now
+    st.coffee_prev = inp.coffee
+    if (not morning_active(inp, st) and st.morning_over != today and not inp.focus and inp.home
+            and st.sleep_start is not None and now - st.sleep_start < SLEEP_STALE
+            and _between(_t(now), s.morning_from, s.wake_end)
+            and (st.morning_start is None or st.morning_start.date().isoformat() != today)):
+        st.morning_start, st.coffee_at = now, None
+    if not morning_active(inp, st):
+        return
+    assert st.morning_start is not None
+    if st.coffee_at is None and st.coffee_rise is not None and st.coffee_rise >= st.morning_start - COFFEE_EARLY \
+            and inp.coffee:
+        st.coffee_at = now
+    if st.coffee_at is not None:
+        over = now >= st.coffee_at + timedelta(minutes=s.morning_fade_min + s.morning_hold_min)
+    else:
+        over = now >= _at(now, s.wake_end)
+    if over or not inp.home:
+        st.morning_over = today
+
+
+def morning_level(s: Settings, inp: Inputs, st: EngineState) -> tuple[int, float, str]:
+    """(brightness, transition, why) of the morning lights right now."""
+    if st.coffee_at is None:
+        return s.morning_brightness, 2.0, "morning: waiting for the coffee"
+    end = st.coffee_at + timedelta(minutes=s.morning_fade_min)
+    if inp.now >= end:
+        return 100, 30.0, "morning: coffee, all lights up"
+    p, sec = _fade(inp.now, st.coffee_at, end)
+    return max(s.morning_brightness, round(100 * p)), sec, "morning: coffee, fading in"
+
+
+def _bed_times(inp: Inputs, s: Settings, st: EngineState) -> tuple[datetime, datetime] | None:
+    """The bedtime fade (start, bedtime) this night belongs to, while it is between the fade start and the morning
+    (dull_start, or earlier once this morning has started)."""
     if not inp.routine:
         return None
-    full = _at(inp.now, s.routine_wake)
-    day = max(_at(inp.now, s.routine_day_from), full)
-    return Routine(full - timedelta(minutes=s.routine_wake_fade_min), full, day,
-                   day + timedelta(minutes=s.routine_handover_min))
-
-
-def _bed_times(inp: Inputs, s: Settings) -> tuple[datetime, datetime] | None:
-    """The bedtime fade (start, bedtime) this night belongs to, while it is between the fade start and the morning."""
-    if not inp.routine:
+    t = _t(inp.now)
+    if not _between(t, s.routine_bed_fade_from, s.dull_start):
         return None
-    t, morning = _t(inp.now), (routine_morning(inp, s) or Routine(inp.now, inp.now, inp.now, inp.now)).start.time()
-    if not _between(t, s.routine_bed_fade_from, morning):
+    if t < s.routine_bed_fade_from and st.morning_start is not None and st.morning_start.date() == inp.now.date():
         return None
     day = inp.now if t >= s.routine_bed_fade_from else inp.now - timedelta(days=1)
     start, bed = _at(day, s.routine_bed_fade_from), _at(day, s.routine_bedtime)
     return start, bed if bed >= start else bed + timedelta(days=1)
 
 
-def bedtime_window(inp: Inputs, s: Settings, mode: Mode) -> bool:
+def bedtime_window(inp: Inputs, s: Settings, mode: Mode, st: EngineState) -> bool:
     """The bedtime routine is in charge (people taking over a room are asked how long)."""
-    return _bed_times(inp, s) is not None and mode not in (Mode.AWAY, Mode.SLEEP, Mode.WAKE)
-
-
-def _wake_times(inp: Inputs, s: Settings, st: EngineState | None = None) -> tuple[datetime, datetime, datetime] | None:
-    r = routine_morning(inp, s)
-    if r is not None:
-        return r.start, r.start, r.full
-    if _early(inp, s) is not None:
-        return None
-    pw = predicted_wake(inp, s, st)
-    if pw is not None and pw.date() == inp.now.date():
-        full = pw
-    elif inp.sunrise_full is None:
-        return None
-    else:
-        full = _at(inp.now, inp.sunrise_full)
-    start = full - timedelta(minutes=s.sunrise_duration_min)
-    return start - timedelta(minutes=s.wake_lead_min), start, full
+    return _bed_times(inp, s, st) is not None and mode not in (Mode.AWAY, Mode.SLEEP, Mode.WAKE)
 
 
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-
-
-@dataclass(frozen=True)
-class Early:
-    """Today's early-morning plan: sunrise ramp, bedroom out again, everything out before the early riser leaves."""
-
-    start: datetime  # the bedroom ramp starts
-    flat_on: datetime  # the wake lights start to fade in
-    full: datetime  # ramp and fade in done: the early riser gets up
-    bed_hold: datetime  # the bedroom starts to fade out
-    bed_off: datetime  # bedroom dark again
-    fade_out: datetime  # wake lights start to fade out
-    leave: datetime
-
-
-def _early(inp: Inputs, s: Settings) -> Early | None:
-    if inp.routine or s.early_full is None or DAY_NAMES[inp.now.weekday()] not in s.early_days:
-        return None
-    full, leave = _at(inp.now, s.early_full), _at(inp.now, s.early_leave)
-    if leave <= full:
-        return None
-    start = full - timedelta(minutes=s.sunrise_duration_min)
-    hold = min(full + timedelta(minutes=s.early_bedroom_hold_min), leave)
-    return Early(start, max(full - timedelta(minutes=s.early_fade_in_min), start), full, hold,
-                 min(hold + timedelta(minutes=s.early_bedroom_off_min), leave),
-                 max(leave - timedelta(minutes=s.early_fade_out_min), full), leave)
 
 
 FADE_STEPS = 20
@@ -241,6 +220,8 @@ def _desk_day(s: Settings, inp: Inputs) -> bool:
 
 def flat_mode(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: EngineState) -> Mode:
     now, t = inp.now, _t(inp.now)
+    asleep = _asleep(rooms, s, inp, st)
+    _update_morning(s, inp, st)
     if inp.home:
         st.away_since = st.someone_home_until = None
     else:
@@ -248,31 +229,20 @@ def flat_mode(rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st: Engin
         someone = st.someone_home_until is not None and now < st.someone_home_until
         if now - st.away_since >= timedelta(minutes=s.away_delay_min) and not someone:
             return Mode.AWAY
-    wt, early = _wake_times(inp, s, st), _early(inp, s)
-    wake_from = early.start if early is not None else wt[0] if wt is not None else None
-    routine = routine_morning(inp, s)
-    if routine is not None:
-        if routine.start <= now < routine.day:  # the routine wakes you whatever the Focus says
-            return Mode.WAKE
-    elif early is not None:
-        # until the early riser has left; after that only while the Focus says the sleeper is still in bed
-        if early.start <= now < _at(now, s.wake_end) and (now < early.leave or inp.focus):
-            return Mode.WAKE
-    elif wt is not None:
-        win, _start, full = wt
-        if win <= now < _at(now, s.wake_end) and (now < full or inp.focus):
-            return Mode.WAKE
+    if morning_active(inp, st):
+        return Mode.WAKE
     # With the sleep routine on, a Sleep Focus during the bedtime fade lets the fade run to its end: sleep (all
     # off at once) only from bedtime on. The phone's Sleep Focus starting at the fade's start would cut it short.
-    bt = _bed_times(inp, s)
+    bt = _bed_times(inp, s, st)
     fading = bt is not None and bt[0] <= now < bt[1]
-    if _asleep(rooms, s, inp, st) and (t >= s.sleep_from or (wake_from is not None and now < wake_from)) and not fading:
+    night = st.sleep_start is not None and now - st.sleep_start < SLEEP_STALE
+    if asleep and (t >= s.sleep_from or (night and t < s.wake_end)) and not fading:
         return Mode.SLEEP
     if inp.beamer:
         return Mode.BEAMER
-    # on an early morning the day starts as soon as wake mode is over (the sleeper got up), not at dull_start
-    up_early = early is not None and now >= early.start
-    if t >= s.wind_down_start or (t < s.dull_start and not up_early):
+    # after this morning's coffee the day has started, also before dull_start
+    up = st.morning_start is not None and st.morning_start.date() == now.date()
+    if t >= s.wind_down_start or (t < s.dull_start and not up):
         return Mode.WIND_DOWN
     if t.hour >= 12 and inp.sun_elevation is not None and inp.sun_elevation < s.evening_sun:
         return Mode.EVENING
@@ -323,8 +293,6 @@ def _desk_settled(c_rooms: tuple[RoomConfig, ...], s: Settings, inp: Inputs, st:
 def _active_triggers(ctx: Context) -> set[Trigger]:
     s, mode, now = ctx.s, ctx.mode, ctx.inp.now
     active: set[Trigger] = set()
-    if mode is Mode.WAKE and ctx.early is None and ctx.st.wake_motion_date == now.date().isoformat():
-        active.add(Trigger.WAKE)
     if mode is Mode.DULL:
         active.add(Trigger.DULL)
     if mode is Mode.EVENING:
@@ -355,15 +323,10 @@ def _ambient(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
             out[lc.entity_id] = (Target("off", Look(False, transition=s.desk_settled_fade_s), "settled at the desk")
                                  if lc.entity_id in rs.auto_on else Target("adjust", None, "settled at the desk"))
             continue
-        if mode is Mode.WAKE and ctx.early is not None and Trigger.WAKE in lc.on_in:
-            out[lc.entity_id] = _early_wake_light(ctx, rs, lc, k)
-            continue
         hit = sorted(t.value for t in active & lc.on_in)
         if hit:
             trig = hit[0]
-            if trig == Trigger.WAKE:
-                look = Look(True, s.wake_flat_brightness, k, s.wake_flat_fade_s)
-            elif trig == Trigger.BEAMER_BEDTIME:
+            if trig == Trigger.BEAMER_BEDTIME:
                 look = Look(True, s.beamer_bedtime_brightness, ctx.cs.night_kelvin if lc.follow_curve else None)
             elif trig == Trigger.EVENING:
                 b = s.evening_late_brightness if _t(now) >= s.evening_dim_after else 100
@@ -379,86 +342,14 @@ def _ambient(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
     return out
 
 
-def _early_wake_light(ctx: Context, rs: RoomState, lc: LightConfig, k: int | None) -> Target:
-    """A wake light on an early morning: fade in, stay, fade out before the early riser leaves, then stay off.
-
-    Only lights the controller switched on itself are faded: one that was already on is left alone."""
-    e, now, s = ctx.early, ctx.inp.now, ctx.s
-    assert e is not None
-    ls = ctx.inp.lights.get(lc.entity_id, LightState(available=False))
-    ours = lc.entity_id in rs.auto_on
-    top = s.wake_flat_brightness
-    if now < e.flat_on:
-        return Target("adjust", None, "morning")
-    if now < e.full:
-        if ls.on and not ours:
-            return Target("adjust", None, "morning")
-        ctx.fast = True
-        p, sec = _fade(now, e.flat_on, e.full)
-        return Target("set", Look(True, max(1, round(top * p)), k, sec), "morning fade in")
-    if not ctx.inp.focus or now < e.fade_out:  # the sleeper is up already: nothing fades out
-        return Target("on", Look(True, top, k, 30), "morning") if now < e.leave else Target("adjust", None, "morning")
-    if not ours:
-        return Target("adjust", None, "morning")
-    if now < e.leave:
-        ctx.fast = True
-        p, sec = _fade(now, e.fade_out, e.leave)
-        return Target("set", Look(True, max(1, round(top * (1 - p))), k, sec), "morning fade out")
-    return Target("off", None, "morning over")
-
-
-def _sunrise(s: Settings, now: datetime, start: datetime, full: datetime, exponent: float = 1.0) -> Target:
-    p = (now - start) / (full - start)
-    step = int(p * 30) / 30  # 30 steps, like the old ramp
-    b = max(1, round(1 + 99 * step ** exponent))
-    kv = round((s.sunrise_start_kelvin + (s.sunrise_end_kelvin - s.sunrise_start_kelvin) * step) / 100) * 100
-    step_s = (full - start).total_seconds() / 30
-    return Target("set", Look(True, b, kv, max(5, round(step_s - 10))), "sunrise ramp" if exponent == 1 else "wake-up fade")
-
-
 def _bedroom(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
-    s, inp, now, st = ctx.s, ctx.inp, ctx.inp.now, ctx.st
+    """Off while asleep or away; the morning layer switches it on (see _morning_layer); otherwise only adjusted."""
     out: dict[str, Target] = {}
-    wt = _wake_times(inp, s, st)
-    today = now.date().isoformat()
-    for i, lc in enumerate(room.lights):
+    for lc in room.lights:
         if ctx.mode in (Mode.AWAY, Mode.SLEEP):
             out[lc.entity_id] = Target("off", None, ctx.mode.value)
-            continue
-        if i == 0 and ctx.early is not None and ctx.mode is Mode.WAKE:
-            e = ctx.early
-            ls = inp.lights.get(lc.entity_id, LightState(available=False))
-            if now < e.full and st.wake_date != today and not ls.on and ls.available:
-                st.wake_date = today  # the ramp starts only on a light that is off
-            if st.wake_date == today and (now < e.full or lc.entity_id in rs.auto_on):
-                if now < e.full:
-                    out[lc.entity_id] = _sunrise(s, now, e.start, e.full)
-                    ctx.fast = True
-                elif now < e.bed_hold:
-                    out[lc.entity_id] = Target("hold", None, "sunrise done")
-                elif now < e.bed_off:
-                    p, sec = _fade(now, e.bed_hold, e.bed_off)
-                    out[lc.entity_id] = Target("set", Look(True, max(1, round(100 * (1 - p))), None, sec), "morning fade out")
-                    ctx.fast = True
-                else:
-                    out[lc.entity_id] = Target("off", None, "morning over")
-                continue
-        if (inp.coffee and st.wake_date == today and now < _at(now, s.wake_end)
-                and inp.lights.get(lc.entity_id, LightState(available=False)).on):
-            # the morning coffee: the day has started, the bedroom is not needed any more
-            out[lc.entity_id] = Target("off", Look(False, transition=30), "coffee: the day has started")
-            continue
-        if i == 0 and wt is not None and ctx.mode is Mode.WAKE:
-            _win, start, full = wt
-            if start <= now < full:
-                ls = inp.lights.get(lc.entity_id, LightState(available=False))
-                if st.wake_date != today and not ls.on and ls.available:
-                    st.wake_date = today  # the ramp starts only on a light that is off
-                if st.wake_date == today:
-                    out[lc.entity_id] = _sunrise(s, now, start, full, s.routine_wake_exponent if inp.routine else 1.0)
-                    ctx.fast = True
-                    continue
-        out[lc.entity_id] = Target("adjust", None, ctx.mode.value)
+        else:
+            out[lc.entity_id] = Target("adjust", None, ctx.mode.value)
     return out
 
 
@@ -482,7 +373,7 @@ def _passage(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]
     if motion:
         rs.last_motion = now
     # in wake mode someone is up: the small-hours block and the nightlight end early
-    waking = ctx.mode is Mode.WAKE and (ctx.early is None or now >= ctx.early.flat_on)
+    waking = ctx.mode is Mode.WAKE
     blocked = (_between(t, time(0, 0), s.night_end) and not waking) or (inp.focus and t >= s.focus_block_after)
     night = _between(t, s.night_start, s.night_end) and not waking
     out: dict[str, Target] = {}
@@ -644,44 +535,38 @@ def _desk(ctx: Context, room: RoomConfig, rs: RoomState) -> dict[str, Target]:
 # --------------------------------------------------------------------------- sleep routine
 
 
-def _routine_morning_layer(ctx: Context, room: RoomConfig, rs: RoomState, tgs: dict[str, Target]) -> set[str]:
-    """After the wake-up fade every light is on; when the day takes over, the ones it does not want fade out."""
-    r = routine_morning(ctx.inp, ctx.s)
-    if r is None or room.kind is RoomKind.DESK or not r.full <= ctx.inp.now < r.handover_end + timedelta(minutes=30):
+def _morning_layer(ctx: Context, room: RoomConfig, rs: RoomState, tgs: dict[str, Target]) -> set[str]:
+    """The morning: every light except the desk at morning_brightness until the coffee, then up to 100 %.
+
+    When the day takes over, the lights the morning switched on that the day does not want go off."""
+    if room.kind is RoomKind.DESK:
         return set()
-    s, st, now = ctx.s, ctx.st, ctx.inp.now
-    today = now.date().isoformat()
+    st, now = ctx.st, ctx.inp.now
     forced: set[str] = set()
-    for lc in room.lights:
-        e = lc.entity_id
-        tg, ls = tgs.get(e), ctx.inp.lights.get(e, LightState(available=False))
-        if lc.self_managed or st.routine_skip.get(e) == today or not ls.available:
-            continue
-        if tg is not None and tg.reason.startswith("coffee"):
-            st.routine_skip[e] = today  # the morning coffee took the bedroom out of the routine
-            st.routine_lit.discard(e)
-            continue
-        if ctx.mode is Mode.WAKE and now < r.day:
+    if ctx.mode is Mode.WAKE:
+        b, sec, why = morning_level(ctx.s, ctx.inp, st)
+        for lc in room.lights:
+            e = lc.entity_id
+            ls = ctx.inp.lights.get(e, LightState(available=False))
+            if lc.self_managed or not ls.available or rs.scene_since is not None:
+                continue
             if lc.off_at is not None and _between(_t(now), lc.off_at, time(12, 0)):
                 continue
-            k = _clamp_k(s.sunrise_end_kelvin, ls) if lc.follow_curve and ls.color_temp else None
-            tgs[e] = Target("set", Look(True, 100, k, 30 if ls.on else s.wake_flat_fade_s), "wake-up: all lights on")
-            st.routine_lit.add(e)
+            tgs[e] = Target("set", Look(True, b, ctx.kelvin if lc.follow_curve else None, sec), why)
+            st.morning_lit.add(e)
             forced.add(e)
-            continue
-        if e not in st.routine_lit or now < r.day:
-            continue
-        if not ls.on or ctx.mode in (Mode.AWAY, Mode.SLEEP):
-            st.routine_lit.discard(e)
-            continue
-        if tg is not None and tg.kind == "on":
-            continue  # the day wants it on (for now): it simply stays
-        p, sec = _fade(now, r.day, r.handover_end)
-        if now >= r.handover_end or p >= 1:
-            tgs[e] = Target("off", Look(False, transition=max(sec, 30)), "routine: the day takes over")
-        else:
-            tgs[e] = Target("set", Look(True, max(1, round(100 * (1 - p))), None, sec), "routine: the day takes over")
+        if st.coffee_at is not None and b < 100:
             ctx.fast = True
+        return forced
+    for lc in room.lights:
+        e = lc.entity_id
+        if e not in st.morning_lit:
+            continue
+        tg, ls = tgs.get(e), ctx.inp.lights.get(e, LightState(available=False))
+        if not ls.on or rs.scene_since is not None or (tg is not None and tg.kind == "on"):
+            st.morning_lit.discard(e)  # off already, a scene took it, or the day wants it on: it simply stays
+            continue
+        tgs[e] = Target("off", Look(False, transition=30), "morning over: the day takes over")
         forced.add(e)
     return forced
 
@@ -691,7 +576,7 @@ def _bedtime_layer(ctx: Context, room: RoomConfig, rs: RoomState, tgs: dict[str,
 
     A light that joins later (switched on by a scene, or its room rejoins after a hand-off) fades from where it is over
     at least routine_resume_fade_min. Motion lights in passage rooms keep working (nightlight)."""
-    bt = _bed_times(ctx.inp, ctx.s)
+    bt = _bed_times(ctx.inp, ctx.s, ctx.st)
     if bt is None or ctx.mode in (Mode.AWAY, Mode.SLEEP, Mode.WAKE):
         return set()
     _start, bed = bt
@@ -866,20 +751,13 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
         st.mode, st.mode_since = mode, now
         for rs in st.rooms.values():
             rs.manual_since = rs.scene_since = rs.manual_hold_min = None
-    if _bed_times(inp, s) is None:
+    if _bed_times(inp, s, st) is None:
         st.bed_fade.clear()
-    rm = routine_morning(inp, s)
-    if rm is None or not rm.full <= now < rm.handover_end + timedelta(minutes=30):
-        st.routine_lit.clear()
-    ask_window = bedtime_window(inp, s, mode)
+    if st.coffee_at == now:  # the coffee machine just woke up: everything comes up, also lights switched off by hand
+        for rs in st.rooms.values():
+            rs.manual_since = rs.manual_hold_min = None
+    ask_window = bedtime_window(inp, s, mode, st)
     ask: set[str] = set()
-
-    # first entrance motion of the morning
-    if mode is Mode.WAKE:
-        today = now.date().isoformat()
-        for r in rooms:
-            if r.kind is RoomKind.PASSAGE and r.motion_sensor and inp.sensors.get(r.motion_sensor):
-                st.wake_motion_date = today
 
     # foreign changes: scene -> stays automatic, anything else -> room hands off
     self_managed = {lc.entity_id for r in rooms for lc in r.lights if lc.self_managed}
@@ -889,6 +767,7 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
             continue
         rs = st.rooms[r.room_id]
         rs.auto_on.discard(e)
+        st.morning_lit.discard(e)
         if e in inp.scene_changes:
             rs.scene_since = now
             if inp.lights.get(e, LightState()).on:
@@ -911,7 +790,7 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
     prev = st.curve_kelvin if st.curve_kelvin is not None else kelvin(now - timedelta(minutes=1), inp.sun_elevation, cs)
     st.curve_kelvin = kv
     cap = brightness_cap(now, cs)
-    ctx = Context(rooms, s, cs, inp, st, mode, kv, cap, prev, _desk_away(rooms, s, inp, st, mode), _early(inp, s))
+    ctx = Context(rooms, s, cs, inp, st, mode, kv, cap, prev, _desk_away(rooms, s, inp, st, mode))
     if st.adopt or st.adopt_pending:
         _adopt(ctx)
     ctx.settled = _desk_settled(rooms, s, inp, st, mode)
@@ -937,7 +816,7 @@ def step(rooms: tuple[RoomConfig, ...], s: Settings, cs: CurveSettings, inp: Inp
                 soft = True
         forced: set[str] = set()
         if not hard:
-            forced = _routine_morning_layer(ctx, r, rs, tgs) | _bedtime_layer(ctx, r, rs, tgs)
+            forced = _morning_layer(ctx, r, rs, tgs) | _bedtime_layer(ctx, r, rs, tgs)
         scene = rs.scene_since is not None
         for lc in r.lights:
             tg = tgs.get(lc.entity_id)

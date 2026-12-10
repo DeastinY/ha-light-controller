@@ -17,7 +17,7 @@ import json
 import sys
 from collections import defaultdict
 from dataclasses import replace
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -210,12 +210,13 @@ def main() -> None:
                 except ValueError:
                     sens[e] = None
         sun_el, sun_rising = elevation(now, site["latitude"], site["longitude"])
-        sr = val(inp_cfg["sunrise_helpers"][DAYS[now.weekday()]])
-        sunrise = time.fromisoformat(sr) if sr and sr not in ("unknown", "unavailable") else None
+        coffee = inp_cfg.get("coffee") or []
+        coffee_on = frozenset(e for e in ([coffee] if isinstance(coffee, str) else coffee)
+                              if (val(e) or "off").lower() not in ("off", "sleep", "standby", "unavailable", "unknown"))
         inputs = Inputs(
             now=now, sun_elevation=sun_el, sun_rising=sun_rising,
             home=val(inp_cfg["person"]) == "home", focus=val(inp_cfg["focus"]) == "on", beamer=val(inp_cfg["beamer"]) == "on",
-            sunrise_full=sunrise, lights=dict(sim), sensors=sens, foreign_changes=frozenset(foreign), scene_changes=scenes,
+            coffee=coffee_on, lights=dict(sim), sensors=sens, foreign_changes=frozenset(foreign), scene_changes=scenes,
             daylight_h=daylight(now))
         res = step(rooms, s, cs, inputs, st)
         next_s = res.next_tick_s

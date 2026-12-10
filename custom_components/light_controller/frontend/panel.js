@@ -25,7 +25,7 @@ const CONTROL = {
 };
 const CONTROL_ORDER = ["own", "idle", "dim", "hands", "scene", "self", "shadow", "na"];
 const GROUPS = { control: ["own", "idle"], override: ["hands", "scene", "dim", "self", "shadow"], na: ["na"] };
-const TRIGGER_LABEL = { wake: "wake-up", dull: "dark season", evening: "evening", desk_away: "desk away", beamer_bedtime: "projector bedtime" };
+const TRIGGER_LABEL = { dull: "dark season", evening: "evening", desk_away: "desk away", beamer_bedtime: "projector bedtime" };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const hm = (d) => (d ? new Date(d).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");

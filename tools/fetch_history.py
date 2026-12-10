@@ -33,8 +33,9 @@ def main() -> None:
     rooms = rooms_from_list(cfg["rooms"])
     inp = cfg["inputs"]
     lights = [lc.entity_id for r in rooms for lc in r.lights]
+    coffee = inp.get("coffee") or []
     others = sorted(sensor_entities(rooms) | {inp["person"], inp["focus"], inp["beamer"], inp["sun"]}
-                    | set(inp["sunrise_helpers"].values()))
+                    | set([coffee] if isinstance(coffee, str) else coffee))
     end = datetime.now(UTC)
     start = end - timedelta(days=days)
     q = lambda ents: urllib.parse.urlencode({  # noqa: E731

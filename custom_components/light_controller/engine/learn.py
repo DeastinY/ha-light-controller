@@ -41,8 +41,8 @@ def _hour_band(hours: list[int]) -> str:
     return f"{lo:02d}:00" if lo == hi else f"{lo:02d}–{hi + 1:02d}:00"
 
 
-TRIGGERS = ("wake", "dull", "evening", "desk_away", "beamer_bedtime")
-MODE_TRIGGER = {"wake": "wake", "dull": "dull", "evening": "evening"}  # modes a light can be switched on in
+TRIGGERS = ("dull", "evening", "desk_away", "beamer_bedtime")
+MODE_TRIGGER = {"dull": "dull", "evening": "evening"}  # modes a light can be switched on in
 
 
 def _evidence(rs: list[dict]) -> list[dict]:

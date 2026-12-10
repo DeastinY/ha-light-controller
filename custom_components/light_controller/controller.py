@@ -24,7 +24,7 @@ from homeassistant.util import dt as dt_util
 from .const import ECHO_WINDOW_S, REPEAT_S, SIGNAL_UPDATE
 from .engine.config import rooms_from_list, sensor_entities
 from .engine.curve import CurveSettings
-from .engine.engine import predicted_wake, step
+from .engine.engine import step
 from .engine.explain import mode_ladder
 from .engine.model import Command, EngineState, Inputs, LightState, Result, RoomConfig, Settings
 from .engine.sun import daylight_hours
@@ -32,7 +32,7 @@ from .history import History
 from .journal import Journal
 
 _LOGGER = logging.getLogger(__name__)
-DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+COFFEE_OFF = {"off", "sleep", "standby", "unavailable", "unknown", "false", "none", ""}
 
 
 def _settings_from(cls, d: dict[str, Any]):
@@ -116,7 +116,7 @@ class Controller:
         self._own_on: dict[str, bool] = {}  # what our last command wanted: on or off
         self._sent: dict[str, tuple[tuple, datetime]] = {}  # last command per light, to drop identical repeats
         self._sleep_store: Store = Store(hass, 1, "light_controller.sleep")  # tonight's sleep onset survives a restart
-        self._sleep_saved: tuple | None = None
+        self._sleep_saved: dict | None = None
         # which lights we switched on, and rooms a person or scene took over, survive a restart
         self._rooms_store: Store = Store(hass, 1, "light_controller.rooms")
         self._rooms_saved: dict | None = None
@@ -174,10 +174,16 @@ class Controller:
     def watched(self) -> list[str]:
         ents = set(self.room_of) | sensor_entities(self.rooms)
         i = self.inputs
-        ents |= {e for e in (i.get("person"), i.get("focus"), i.get("beamer"), i.get("coffee"), i.get("sun", "sun.sun")) if e}
-        ents |= set((i.get("sunrise_helpers") or {}).values())
+        ents |= {e for e in (i.get("person"), i.get("focus"), i.get("beamer"), i.get("sun", "sun.sun")) if e}
+        ents |= set(self.coffee)
         ents |= set(self.others)
         return sorted(ents)
+
+    @property
+    def coffee(self) -> list[str]:
+        """The coffee machine (inputs.coffee: one entity or a list). On = any state but off/sleep/unavailable."""
+        c = self.inputs.get("coffee") or []
+        return [c] if isinstance(c, str) else list(c)
 
     @property
     def others(self) -> list[str]:
@@ -228,7 +234,11 @@ class Controller:
         if data.get("asleep") and self.state.sleep_start is not None:
             focus = self.hass.states.get(self.inputs.get("focus") or "")
             self.state.asleep = focus is not None and focus.state == "on"
-        self._sleep_saved = (self.state.sleep_start, self.state.sleep_kept, self.state.asleep)
+        for key in ("morning_start", "coffee_at"):
+            t = dt_util.parse_datetime(data.get(key) or "")
+            setattr(self.state, key, dt_util.as_local(t) if t else None)
+        self.state.morning_over = data.get("morning_over")
+        self._sleep_saved = self._sleep_snapshot()
 
     async def _load_rooms(self) -> None:
         from .engine.model import RoomState
@@ -249,7 +259,7 @@ class Controller:
                 setattr(rs, key, dt_util.as_local(t) if t else None)
             rs.occupied = bool(d.get("occupied"))
             rs.manual_hold_min = d.get("manual_hold_min")
-        self.state.routine_lit = set(data.get("routine_lit") or [])
+        self.state.morning_lit = set(data.get("morning_lit") or [])
         self._rooms_saved = self._rooms_snapshot()
 
     async def _load_adopt_hint(self) -> None:
@@ -278,7 +288,7 @@ class Controller:
                                 "occupied": rs.occupied, "occupied_since": iso(rs.occupied_since),
                                 "empty_since": iso(rs.empty_since), "manual_hold_min": rs.manual_hold_min}
                           for rid, rs in self.state.rooms.items()},
-                "routine_lit": sorted(self.state.routine_lit)}
+                "morning_lit": sorted(self.state.morning_lit)}
 
     def _save_rooms(self) -> None:
         snap = self._rooms_snapshot()
@@ -287,17 +297,21 @@ class Controller:
         self._rooms_saved = snap
         self._rooms_store.async_delay_save(lambda: snap, 5)
 
-    def _save_sleep(self) -> None:
-        now = (self.state.sleep_start, self.state.sleep_kept, self.state.asleep)
-        if now == self._sleep_saved:
-            return
-        self._sleep_saved = now
-        self._sleep_store.async_delay_save(lambda: {
-            "sleep_start": now[0].isoformat() if now[0] else None, "kept": now[1], "asleep": now[2]}, 5)
+    def _sleep_snapshot(self) -> dict:
+        st = self.state
 
-    @property
-    def predicted_wake(self) -> datetime | None:
-        return predicted_wake(self._last_inputs, self.settings, self.state) if self._last_inputs else None
+        def iso(t: datetime | None) -> str | None:
+            return t.isoformat() if t else None
+
+        return {"sleep_start": iso(st.sleep_start), "kept": st.sleep_kept, "asleep": st.asleep,
+                "morning_start": iso(st.morning_start), "coffee_at": iso(st.coffee_at), "morning_over": st.morning_over}
+
+    def _save_sleep(self) -> None:
+        snap = self._sleep_snapshot()
+        if snap == self._sleep_saved:
+            return
+        self._sleep_saved = snap
+        self._sleep_store.async_delay_save(lambda: snap, 5)
 
     def _seed(self) -> None:
         """After a restart, take 'away since' and 'desk empty since' from the entities instead of starting at zero."""
@@ -491,11 +505,6 @@ class Controller:
                     sensors[e] = float(v)
                 except ValueError:
                     sensors[e] = None
-        sr = self._value((i.get("sunrise_helpers") or {}).get(DAYS[now.weekday()]))
-        try:
-            sunrise = time.fromisoformat(sr) if sr else None
-        except ValueError:
-            sunrise = None
         foreign, scenes = frozenset(self._foreign), dict(self._scenes)
         self._foreign.clear()
         self._scenes.clear()
@@ -506,13 +515,12 @@ class Controller:
             home=self._value(i.get("person")) == "home",
             focus=self._value(i.get("focus")) == "on",
             beamer=self._value(i.get("beamer")) == "on",
-            sunrise_full=sunrise,
             lights={e: self._light_state(e) for e in self.room_of},
             sensors=sensors,
             foreign_changes=foreign,
             scene_changes=scenes,
             others_home=any(self._value(e) == "home" for e in self.others),
-            coffee=self._value(i.get("coffee")) == "on",
+            coffee=frozenset(e for e in self.coffee if (self._value(e) or "off").lower() not in COFFEE_OFF),
             daylight_h=self.daylight_h,
             routine=self.routine,
         )
